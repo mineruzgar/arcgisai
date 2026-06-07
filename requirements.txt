@@ -1,0 +1,35 @@
+# API
+fastapi>=0.100.0
+uvicorn>=0.23.0
+
+# CLI
+click>=8.1.0
+openai>=1.0.0
+python-dotenv>=1.0.0
+
+# arcgis minimal runtime (Jupyter/Notebook hariç)
+requests>=2.30.0,<2.32.0
+requests-ntlm
+requests-oauthlib
+requests_toolbelt
+pyspnego>=0.8.0
+cachetools
+cryptography
+lxml
+keyring>=23.3.0
+pylerc
+ujson>=3
+geomet
+puremagic>=1.15,<2
+pyshp>=2
+urllib3>=2.1.0,<3
+pillow
+pydantic>=2.0
+pandas>=2.0.0,<2.2.0
+numpy>=1.21.6,<2
+
+# PostgreSQL / PostGIS
+psycopg2-binary>=2.9.0
+SQLAlchemy>=2.0.0
+geopandas>=0.14.0
+shapely>=2.0.0

@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' http://127.0.0.1:8765; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+  <title>ArcGIS AI</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="header-brand">
+        <div class="logo">🗺</div>
+        <div>
+          <h1>ArcGIS AI</h1>
+          <p class="subtitle">Feature Layer Tasarım Asistanı</p>
+        </div>
+      </div>
+      <div class="phase-badge" id="phaseBadge">Hazırlanıyor...</div>
+    </header>
+
+    <main class="main">
+      <section class="chat-panel">
+        <div class="chat-messages" id="chatMessages"></div>
+        <div class="chat-input-area" id="chatInputArea">
+          <textarea
+            id="messageInput"
+            placeholder="Katman ihtiyacınızı anlatın... (ör: Su hatları poligon katmanı, çap ve uzunluk alanları olsun)"
+            rows="2"
+          ></textarea>
+          <button id="sendBtn" class="btn btn-primary">Gönder</button>
+        </div>
+      </section>
+
+      <aside class="schema-panel" id="schemaPanel">
+        <h2>Şema Önizleme</h2>
+        <div class="schema-empty" id="schemaEmpty">
+          Henüz şema üretilmedi. Sohbetle ihtiyacınızı netleştirin.
+        </div>
+        <pre class="schema-json hidden" id="schemaJson"></pre>
+      </aside>
+    </main>
+  </div>
+
+  <script src="renderer.js"></script>
+</body>
+</html>
