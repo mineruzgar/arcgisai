@@ -1,6 +1,7 @@
 # API
 fastapi>=0.100.0
 uvicorn>=0.23.0
+python-multipart>=0.0.9
 
 # CLI
 click>=8.1.0
@@ -33,3 +34,5 @@ psycopg2-binary>=2.9.0
 SQLAlchemy>=2.0.0
 geopandas>=0.14.0
 shapely>=2.0.0
+SpeechRecognition>=3.10.0
+pydub>=0.25.1

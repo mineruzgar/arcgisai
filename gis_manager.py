@@ -1,5 +1,7 @@
-"""ArcGIS Enterprise bağlantısı ve Feature Layer yayınlama modülü."""
+"""ArcGIS Enterprise bağlantısı, portal keşfi ve Feature Layer yayınlama modülü."""
 
+import re
+from datetime import datetime
 from typing import Any, Optional
 
 import geopandas as gpd
@@ -41,10 +43,550 @@ FIELD_TYPE_DEFAULTS: dict[str, dict[str, Any]] = {
 }
 
 
+PORTAL_ITEM_TYPES: dict[str, str] = {
+    "feature_layer": "Feature Layer",
+    "feature_service": "Feature Service",
+    "web_map": "Web Map",
+    "web_app": "Web Mapping Application",
+    "dashboard": "Dashboard",
+    "scene_layer": "Scene Layer",
+}
+
+# Portalda yayınlanan katmanlar çoğu zaman Feature Service olarak görünür.
+ITEM_TYPE_SEARCH_ALIASES: dict[str, list[str]] = {
+    "Feature Layer": ["Feature Layer", "Feature Service"],
+}
+
+OWNER_PLACEHOLDER_PATTERN = re.compile(
+    r"owner:(?:\$\{)?(?:kullanici|username|user|me|current_user)(?:\})?",
+    re.IGNORECASE,
+)
+
+
+class GISError(Exception):
+    """ArcGIS portal işlemi hatası."""
+
+
 def connect_gis() -> GIS:
     """ArcGIS Enterprise / Portal bağlantısı kurar."""
     config = get_arcgis_config()
-    return GIS(config.portal_url, config.username, config.password)
+    try:
+        gis = GIS(config.portal_url, config.username, config.password)
+    except Exception as exc:
+        raise GISError(f"Portal bağlantısı kurulamadı: {exc}") from exc
+    return gis
+
+
+def _format_timestamp(ts: Any) -> Optional[str]:
+    if ts is None:
+        return None
+    try:
+        return datetime.fromtimestamp(int(ts) / 1000).strftime("%Y-%m-%d %H:%M")
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _item_to_summary(item: Any, portal_url: str) -> dict[str, Any]:
+    item_id = getattr(item, "id", None) or getattr(item, "itemid", "")
+    homepage = getattr(item, "homepage", None)
+    if not homepage and item_id:
+        homepage = f"{portal_url.rstrip('/')}/home/item.html?id={item_id}"
+
+    return {
+        "id": item_id,
+        "title": getattr(item, "title", "") or "(İsimsiz)",
+        "type": getattr(item, "type", ""),
+        "owner": getattr(item, "owner", ""),
+        "created": _format_timestamp(getattr(item, "created", None)),
+        "modified": _format_timestamp(getattr(item, "modified", None)),
+        "tags": list(getattr(item, "tags", []) or []),
+        "url": homepage,
+    }
+
+
+def _portal_username(gis: GIS) -> str:
+    try:
+        return gis.users.me.username
+    except Exception:
+        return get_arcgis_config().username
+
+
+def _normalize_search_query(query: str, username: str, owner_only: bool) -> str:
+    normalized = query.strip() if query and query.strip() else "*"
+    if normalized in ("", "*"):
+        normalized = "*"
+
+    if OWNER_PLACEHOLDER_PATTERN.search(normalized):
+        normalized = OWNER_PLACEHOLDER_PATTERN.sub(f"owner:{username}", normalized)
+
+    if owner_only:
+        if normalized == "*":
+            return f"owner:{username}"
+        if "owner:" not in normalized.lower():
+            return f"owner:{username} {normalized}"
+
+    return normalized
+
+
+def _item_types_for_search(item_type: Optional[str]) -> list[Optional[str]]:
+    if not item_type:
+        return [None]
+    return ITEM_TYPE_SEARCH_ALIASES.get(item_type, [item_type])
+
+
+FEATURE_ITEM_TYPES = frozenset({"Feature Layer", "Feature Service"})
+
+
+def _format_layer_field(field: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "name": field.get("name"),
+        "type": field.get("type"),
+        "alias": field.get("alias", field.get("name")),
+        "nullable": field.get("nullable", True),
+        "length": field.get("length"),
+    }
+
+
+def _extract_feature_layers(item: Any, layer_index: Optional[int] = None) -> list[dict[str, Any]]:
+    flc = FeatureLayerCollection.fromitem(item)
+    layers: list[dict[str, Any]] = []
+
+    for idx, layer in enumerate(flc.layers):
+        if layer_index is not None and idx != layer_index:
+            continue
+
+        props = layer.properties
+        feature_count: Optional[int] = None
+        try:
+            feature_count = layer.query(where="1=1", return_count_only=True)
+        except Exception:
+            pass
+
+        fields = [
+            _format_layer_field(field)
+            for field in props.get("fields", [])
+            if field.get("type") != "esriFieldTypeGeometry"
+            and field.get("name") not in ("Shape", "SHAPE")
+        ]
+
+        layers.append(
+            {
+                "index": idx,
+                "name": props.get("name"),
+                "geometry_type": props.get("geometryType"),
+                "feature_count": feature_count,
+                "fields": fields,
+                "url": getattr(layer, "url", None),
+            }
+        )
+
+    return layers
+
+
+def get_portal_item_detail(
+    item_id: str,
+    layer_index: Optional[int] = None,
+    gis: Optional[GIS] = None,
+) -> dict[str, Any]:
+    """Portal item detayını döner (katmanlar, alanlar, kayıt sayısı)."""
+    gis = gis or connect_gis()
+    portal_url = gis.url or get_arcgis_config().portal_url
+
+    try:
+        item = gis.content.get(item_id)
+    except Exception as exc:
+        raise GISError(f"İçerik bulunamadı: {item_id}") from exc
+
+    if not item:
+        raise GISError(f"İçerik bulunamadı: {item_id}")
+
+    detail: dict[str, Any] = {
+        **_item_to_summary(item, portal_url),
+        "description": getattr(item, "snippet", None) or getattr(item, "description", None) or "",
+        "service_url": getattr(item, "url", None),
+        "layers": [],
+    }
+
+    if item.type in FEATURE_ITEM_TYPES:
+        detail["layers"] = _extract_feature_layers(item, layer_index)
+
+    return detail
+
+
+def find_portal_item_by_title(
+    title: str,
+    item_type: Optional[str] = None,
+    owner_only: bool = False,
+    gis: Optional[GIS] = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """
+    Başlığa göre portal item arar.
+    (tam_eşleşmeler, kısmi_eşleşmeler) döner.
+    """
+    items = search_portal_items(
+        query=title,
+        item_type=item_type,
+        max_items=20,
+        owner_only=owner_only,
+        gis=gis,
+    )
+    title_lower = title.lower().strip()
+    exact = [item for item in items if item["title"].lower() == title_lower]
+    partial = [item for item in items if title_lower in item["title"].lower()]
+    return exact, partial
+
+
+def _get_feature_layer(item: Any, layer_index: int = 0) -> Any:
+    if item.type not in FEATURE_ITEM_TYPES:
+        raise GISError(f"'{item.type}' tipinde veri sorgusu yapılamaz.")
+
+    flc = FeatureLayerCollection.fromitem(item)
+    if not flc.layers:
+        raise GISError("Feature layer bulunamadı.")
+
+    if layer_index < 0 or layer_index >= len(flc.layers):
+        raise GISError(f"Katman indeksi geçersiz: {layer_index}")
+
+    return flc.layers[layer_index]
+
+
+def query_feature_layer(
+    item_id: str,
+    where: str = "1=1",
+    layer_index: int = 0,
+    limit: int = 50,
+    out_fields: Optional[list[str]] = None,
+    count_only: bool = False,
+    gis: Optional[GIS] = None,
+) -> dict[str, Any]:
+    """
+    Feature layer üzerinde SQL WHERE sorgusu çalıştırır.
+
+    where: ArcGIS SQL ifadesi (ör. "alan_m2 > 500", "ad LIKE '%park%'")
+    """
+    gis = gis or connect_gis()
+    limit = max(1, min(limit, 100))
+    where_clause = where.strip() or "1=1"
+
+    try:
+        item = gis.content.get(item_id)
+    except Exception as exc:
+        raise GISError(f"İçerik bulunamadı: {item_id}") from exc
+
+    if not item:
+        raise GISError(f"İçerik bulunamadı: {item_id}")
+
+    layer = _get_feature_layer(item, layer_index)
+    layer_name = layer.properties.get("name", f"layer_{layer_index}")
+    out_fields_str = ",".join(out_fields) if out_fields else "*"
+
+    try:
+        total_matched = layer.query(where=where_clause, return_count_only=True)
+    except Exception as exc:
+        raise GISError(f"Sorgu çalıştırılamadı: {exc}") from exc
+
+    if count_only:
+        return {
+            "item_id": item_id,
+            "item_title": item.title,
+            "layer_index": layer_index,
+            "layer_name": layer_name,
+            "where": where_clause,
+            "total_matched": total_matched,
+            "returned": 0,
+            "fields": [],
+            "features": [],
+        }
+
+    try:
+        result = layer.query(
+            where=where_clause,
+            out_fields=out_fields_str,
+            return_geometry=False,
+            result_record_count=limit,
+        )
+    except Exception as exc:
+        raise GISError(f"Sorgu çalıştırılamadı: {exc}") from exc
+
+    features: list[dict[str, Any]] = []
+    if result.features:
+        for feature in result.features:
+            features.append(dict(feature.attributes))
+
+    fields = list(features[0].keys()) if features else []
+
+    return {
+        "item_id": item_id,
+        "item_title": item.title,
+        "layer_index": layer_index,
+        "layer_name": layer_name,
+        "where": where_clause,
+        "total_matched": total_matched,
+        "returned": len(features),
+        "limit": limit,
+        "fields": fields,
+        "features": features,
+    }
+
+
+SKIP_SEED_FIELDS = frozenset(
+    {
+        "objectid",
+        "globalid",
+        "shape",
+        "shape_length",
+        "shape_area",
+        "shape__length",
+        "shape__area",
+    }
+)
+
+SPATIAL_REFERENCE = {"wkid": 4326}
+
+SAMPLE_VALUE_BUILDERS: dict[str, Any] = {
+    "esriFieldTypeString": lambda index, field_name: f"Ornek {field_name} {index}",
+    "esriFieldTypeInteger": lambda index, _field_name: index * 10,
+    "esriFieldTypeDouble": lambda index, _field_name: round(index * 12.5, 2),
+    "esriFieldTypeDate": lambda index, _field_name: datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+}
+
+
+def _editable_layer_fields(layer: Any) -> list[dict[str, Any]]:
+    fields: list[dict[str, Any]] = []
+    for field in layer.properties.get("fields", []):
+        name = (field.get("name") or "").lower()
+        field_type = field.get("type", "")
+        if name in SKIP_SEED_FIELDS or field_type == "esriFieldTypeOID":
+            continue
+        if field_type == "esriFieldTypeGeometry":
+            continue
+        fields.append(field)
+    return fields
+
+
+def _normalize_attributes(
+    attributes: dict[str, Any],
+    layer_fields: list[dict[str, Any]],
+) -> dict[str, Any]:
+    field_map = {(field.get("name") or "").lower(): field.get("name") for field in layer_fields}
+    normalized: dict[str, Any] = {}
+
+    for key, value in attributes.items():
+        actual_name = field_map.get(key.lower())
+        if actual_name and actual_name.lower() not in SKIP_SEED_FIELDS:
+            normalized[actual_name] = value
+
+    return normalized
+
+
+def _sample_attributes(index: int, layer_fields: list[dict[str, Any]]) -> dict[str, Any]:
+    attributes: dict[str, Any] = {}
+    for field in layer_fields:
+        name = field.get("name")
+        field_type = field.get("type", "esriFieldTypeString")
+        builder = SAMPLE_VALUE_BUILDERS.get(field_type, SAMPLE_VALUE_BUILDERS["esriFieldTypeString"])
+        attributes[name] = builder(index, name)
+    return attributes
+
+
+def _sample_geometry(geometry_type: str, index: int, base_x: float = 29.0, base_y: float = 41.0) -> dict[str, Any]:
+    offset = index * 0.01
+
+    if geometry_type == "esriGeometryPoint":
+        return {
+            "x": base_x + offset,
+            "y": base_y + offset,
+            "spatialReference": SPATIAL_REFERENCE,
+        }
+
+    if geometry_type == "esriGeometryPolyline":
+        x1, y1 = base_x + offset, base_y + offset
+        return {
+            "paths": [[[x1, y1], [x1 + 0.02, y1 + 0.01]]],
+            "spatialReference": SPATIAL_REFERENCE,
+        }
+
+    if geometry_type == "esriGeometryPolygon":
+        x0, y0 = base_x + offset, base_y + offset
+        return {
+            "rings": [[[x0, y0], [x0 + 0.02, y0], [x0 + 0.02, y0 + 0.02], [x0, y0 + 0.02], [x0, y0]]],
+            "spatialReference": SPATIAL_REFERENCE,
+        }
+
+    raise GISError(f"Desteklenmeyen geometri tipi: {geometry_type}")
+
+
+def _generate_auto_samples(layer: Any, count: int) -> list[dict[str, Any]]:
+    geometry_type = layer.properties.get("geometryType", "esriGeometryPoint")
+    editable_fields = _editable_layer_fields(layer)
+    samples: list[dict[str, Any]] = []
+
+    for index in range(1, count + 1):
+        samples.append(
+            {
+                "attributes": _sample_attributes(index, editable_fields),
+                "geometry": _sample_geometry(geometry_type, index),
+            }
+        )
+
+    return samples
+
+
+def _prepare_seed_features(
+    layer: Any,
+    features: Optional[list[dict[str, Any]]],
+    count: int,
+) -> list[dict[str, Any]]:
+    geometry_type = layer.properties.get("geometryType", "esriGeometryPoint")
+    editable_fields = _editable_layer_fields(layer)
+    layer_field_names = layer.properties.get("fields", [])
+
+    if not features:
+        return _generate_auto_samples(layer, count)
+
+    prepared: list[dict[str, Any]] = []
+    for index, feature in enumerate(features, start=1):
+        geometry = feature.get("geometry")
+        if not geometry:
+            geometry = _sample_geometry(geometry_type, index)
+
+        if "spatialReference" not in geometry:
+            geometry = {**geometry, "spatialReference": SPATIAL_REFERENCE}
+
+        attributes = _normalize_attributes(feature.get("attributes") or {}, layer_field_names)
+        if not attributes:
+            attributes = _sample_attributes(index, editable_fields)
+
+        prepared.append({"geometry": geometry, "attributes": attributes})
+
+    return prepared[:50]
+
+
+def add_feature_layer_samples(
+    item_id: str,
+    features: Optional[list[dict[str, Any]]] = None,
+    count: int = 5,
+    layer_index: int = 0,
+    gis: Optional[GIS] = None,
+) -> dict[str, Any]:
+    """Feature layer'a örnek kayıtlar ekler."""
+    gis = gis or connect_gis()
+    count = max(1, min(count, 50))
+
+    try:
+        item = gis.content.get(item_id)
+    except Exception as exc:
+        raise GISError(f"İçerik bulunamadı: {item_id}") from exc
+
+    if not item:
+        raise GISError(f"İçerik bulunamadı: {item_id}")
+
+    layer = _get_feature_layer(item, layer_index)
+    seed_features = _prepare_seed_features(layer, features, count)
+
+    try:
+        result = layer.edit_features(adds=seed_features)
+    except Exception as exc:
+        raise GISError(f"Örnek veri eklenemedi: {exc}") from exc
+
+    add_results = result.get("addResults") or []
+    object_ids = [entry["objectId"] for entry in add_results if entry.get("success")]
+    failed = [entry for entry in add_results if not entry.get("success")]
+
+    if not object_ids and failed:
+        error = failed[0].get("error") or {}
+        message = error.get("description") or error.get("message") or "Bilinmeyen hata"
+        raise GISError(f"Örnek veri eklenemedi: {message}")
+
+    total_count = layer.query(where="1=1", return_count_only=True)
+
+    return {
+        "item_id": item_id,
+        "item_title": item.title,
+        "layer_index": layer_index,
+        "layer_name": layer.properties.get("name", f"layer_{layer_index}"),
+        "added_count": len(object_ids),
+        "object_ids": object_ids,
+        "total_count": total_count,
+        "samples_preview": [feature.get("attributes", {}) for feature in seed_features[:5]],
+    }
+
+
+def search_portal_items(
+    query: str = "*",
+    item_type: Optional[str] = None,
+    max_items: int = 20,
+    owner_only: bool = False,
+    gis: Optional[GIS] = None,
+) -> list[dict[str, Any]]:
+    """
+    Portal içeriğinde arama yapar.
+
+    query: ArcGIS arama ifadesi (ör. 'su', 'title:envanter', 'owner:admin')
+    item_type: Feature Layer, Web Map, Web Mapping Application vb.
+    owner_only: True ise giriş yapan kullanıcının içeriği aranır.
+    """
+    gis = gis or connect_gis()
+    max_items = max(1, min(max_items, 50))
+    username = _portal_username(gis)
+    search_query = _normalize_search_query(query, username, owner_only)
+    portal_url = gis.url or get_arcgis_config().portal_url
+    item_types = _item_types_for_search(item_type)
+
+    seen_ids: set[str] = set()
+    summaries: list[dict[str, Any]] = []
+
+    try:
+        for search_item_type in item_types:
+            remaining = max_items - len(summaries)
+            if remaining <= 0:
+                break
+
+            results = gis.content.search(
+                query=search_query,
+                item_type=search_item_type,
+                max_items=remaining,
+                sort_field="modified",
+                sort_order="desc",
+            )
+            for item in results:
+                summary = _item_to_summary(item, portal_url)
+                if summary["id"] in seen_ids:
+                    continue
+                seen_ids.add(summary["id"])
+                summaries.append(summary)
+    except Exception as exc:
+        raise GISError(f"Portal araması başarısız: {exc}") from exc
+
+    return summaries[:max_items]
+
+
+def publish_geodataframe_layer(
+    gdf: gpd.GeoDataFrame,
+    title: str,
+    gis: Optional[GIS] = None,
+) -> dict[str, Any]:
+    """GeoDataFrame'i hosted Feature Layer olarak yayınlar."""
+    gis = gis or connect_gis()
+    portal_url = gis.url or get_arcgis_config().portal_url
+
+    if gdf.empty:
+        raise GISError("Yayınlanacak veri boş.")
+
+    if gdf.crs is None:
+        gdf = gdf.set_crs(epsg=4326)
+
+    sdf = GeoAccessor.from_geodataframe(gdf, column_name="SHAPE")
+    item = gis.content.import_data(sdf, title=title)
+
+    return {
+        "item_id": item.id,
+        "item_title": item.title,
+        "service_url": item.url,
+        "portal_url": f"{portal_url.rstrip('/')}/home/item.html?id={item.id}",
+        "feature_count": len(gdf),
+        "type": item.type,
+    }
 
 
 def _build_field_definition(field: dict[str, Any]) -> dict[str, Any]:
@@ -144,7 +686,7 @@ def publish_from_database(
         return publish_feature_layer(schema, gis=gis)
 
     item = gis.content.import_data(
-        data=sdf,
+        sdf,
         title=schema["service_name"],
     )
     return item.url

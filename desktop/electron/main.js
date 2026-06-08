@@ -1,4 +1,4 @@
-const { app, BrowserWindow } = require("electron");
+const { app, BrowserWindow, ipcMain, session } = require("electron");
 const path = require("path");
 const { spawn } = require("child_process");
 const http = require("http");
@@ -8,6 +8,10 @@ const API_URL = `http://127.0.0.1:${API_PORT}`;
 
 let mainWindow = null;
 let pythonProcess = null;
+const mapWindows = new Set();
+let sayProcess = null;
+
+const MACOS_TTS_VOICES = ["Yelda", "Melisa", "Filiz", "Cem"];
 
 function getProjectRoot() {
   return path.resolve(__dirname, "..", "..");
@@ -80,6 +84,7 @@ function createWindow() {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
+      autoplayPolicy: "no-user-gesture-required",
     },
   });
 
@@ -90,6 +95,110 @@ function createWindow() {
   }
 }
 
+function createMapWindow(payload) {
+  const mapWindow = new BrowserWindow({
+    width: 960,
+    height: 720,
+    minWidth: 640,
+    minHeight: 480,
+    title: payload?.title || payload?.map_preview?.title || "Harita Önizleme",
+    webPreferences: {
+      preload: path.join(__dirname, "map-preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  mapWindows.add(mapWindow);
+  mapWindow.on("closed", () => mapWindows.delete(mapWindow));
+
+  mapWindow.loadFile(path.join(__dirname, "..", "src", "map.html"));
+
+  mapWindow.webContents.on("did-finish-load", () => {
+    mapWindow.webContents.send("map-data", payload);
+  });
+
+  return mapWindow;
+}
+
+ipcMain.handle("open-map-window", async (_event, payload) => {
+  createMapWindow(payload);
+  return true;
+});
+
+ipcMain.handle("close-map-windows", async () => {
+  for (const win of mapWindows) {
+    if (!win.isDestroyed()) win.close();
+  }
+  mapWindows.clear();
+  return true;
+});
+
+function stopNativeSay() {
+  if (sayProcess) {
+    sayProcess.kill();
+    sayProcess = null;
+  }
+}
+
+function runNativeSay(text, voiceIndex = 0) {
+  stopNativeSay();
+
+  if (process.platform !== "darwin") {
+    return Promise.reject(new Error("Native TTS yalnızca macOS'ta"));
+  }
+
+  const clean = String(text || "").trim().slice(0, 900);
+  if (!clean) return Promise.resolve(false);
+
+  const voice = MACOS_TTS_VOICES[voiceIndex] || "Yelda";
+
+  return new Promise((resolve, reject) => {
+    sayProcess = spawn("say", ["-v", voice, "-r", "190"], {
+      stdio: ["pipe", "ignore", "ignore"],
+    });
+
+    sayProcess.stdin.write(clean);
+    sayProcess.stdin.end();
+
+    sayProcess.on("close", (code) => {
+      sayProcess = null;
+      if (code === 0 || code === null) {
+        resolve(true);
+        return;
+      }
+      if (voiceIndex + 1 < MACOS_TTS_VOICES.length) {
+        runNativeSay(text, voiceIndex + 1).then(resolve).catch(reject);
+        return;
+      }
+      resolve(false);
+    });
+
+    sayProcess.on("error", (err) => {
+      sayProcess = null;
+      if (voiceIndex + 1 < MACOS_TTS_VOICES.length) {
+        runNativeSay(text, voiceIndex + 1).then(resolve).catch(reject);
+        return;
+      }
+      reject(err);
+    });
+  });
+}
+
+ipcMain.handle("native-speak", async (_event, payload) => {
+  try {
+    return await runNativeSay(payload?.text || "");
+  } catch (err) {
+    console.error("[TTS]", err.message);
+    return false;
+  }
+});
+
+ipcMain.handle("native-speak-stop", () => {
+  stopNativeSay();
+  return true;
+});
+
 function stopApiServer() {
   if (pythonProcess) {
     pythonProcess.kill();
@@ -98,6 +207,16 @@ function stopApiServer() {
 }
 
 app.whenReady().then(async () => {
+  const mediaPermissions = new Set(["media", "microphone", "audioCapture"]);
+
+  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+    callback(mediaPermissions.has(permission));
+  });
+
+  session.defaultSession.setPermissionCheckHandler((_webContents, permission) => {
+    return mediaPermissions.has(permission);
+  });
+
   try {
     await startApiServer();
     createWindow();

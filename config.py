@@ -2,6 +2,7 @@
 
 import os
 from dataclasses import dataclass
+from typing import Optional
 
 from dotenv import load_dotenv
 
@@ -35,6 +36,36 @@ class DatabaseConfig:
             f"postgresql+psycopg2://{self.user}:{self.password}"
             f"@{self.host}:{self.port}/{self.name}"
         )
+
+
+@dataclass(frozen=True)
+class POIConfig:
+    user_agent: str
+    default_source: str
+
+
+@dataclass(frozen=True)
+class OpenAIConfig:
+    api_key: Optional[str]
+    base_url: Optional[str]
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.api_key and self.api_key.strip())
+
+
+def get_openai_config() -> OpenAIConfig:
+    return OpenAIConfig(
+        api_key=os.getenv("OPENAI_API_KEY"),
+        base_url=os.getenv("OPENAI_BASE_URL") or None,
+    )
+
+
+def get_poi_config() -> POIConfig:
+    return POIConfig(
+        user_agent=os.getenv("NOMINATIM_USER_AGENT", "arcgisai/1.0 (contact@local)"),
+        default_source=os.getenv("POI_DEFAULT_SOURCE", "osm"),
+    )
 
 
 def _require_env(name: str) -> str:

@@ -1,0 +1,78 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: "Share Tech Mono", ui-monospace, monospace;
+  background: #020810;
+  color: #c8f4ff;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.map-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 18px;
+  background: rgba(0, 20, 30, 0.92);
+  border-bottom: 1px solid rgba(0, 240, 255, 0.25);
+  box-shadow: 0 0 20px rgba(0, 240, 255, 0.08);
+}
+
+.map-header h1 {
+  font-family: "Orbitron", sans-serif;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-shadow: 0 0 12px rgba(0, 240, 255, 0.35);
+}
+
+.map-header p {
+  font-size: 11px;
+  color: #5a8a99;
+  margin-top: 4px;
+  letter-spacing: 0.06em;
+}
+
+.map-legend {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+}
+
+.legend-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legend-swatch {
+  width: 12px;
+  height: 12px;
+  border: 1px solid rgba(0, 240, 255, 0.4);
+  box-shadow: 0 0 6px rgba(0, 240, 255, 0.2);
+}
+
+#map {
+  flex: 1;
+  min-height: 0;
+  filter: saturate(0.85) contrast(1.05) brightness(0.9);
+}
+
+.leaflet-popup-content {
+  font-family: "Share Tech Mono", monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #020810;
+}
+
+.leaflet-container {
+  background: #010508;
+}
