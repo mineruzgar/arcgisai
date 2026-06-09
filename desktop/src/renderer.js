@@ -23,7 +23,7 @@ const closeMapSplitBtn = document.getElementById("closeMapSplitBtn");
 const popoutMapBtn = document.getElementById("popoutMapBtn");
 const themeToggleBtn = document.getElementById("themeToggleBtn");
 
-const { sound, speech, telemetry, systemHUD, commandPalette, particleField, sessionTimeline, flashCommand, toggleFullscreenHud, loadFullscreenHud, toggleReduceMotion, loadReduceMotion, openMapSplit, closeMapSplit, loadMapSplit, getLastMapPayload, typewriter, decodeTypewriter, presentAssistantMessage, LiveDialog, runBootSequence, setScrollChat, sleep } =
+const { sound, speech, telemetry, systemHUD, commandPalette, particleField, sessionTimeline, flashCommand, toggleFullscreenHud, loadFullscreenHud, toggleReduceMotion, loadReduceMotion, loadUiTheme, cycleUiTheme, getCurrentUiTheme, setUiTheme, openMapSplit, closeMapSplit, loadMapSplit, getLastMapPayload, typewriter, decodeTypewriter, presentAssistantMessage, LiveDialog, runBootSequence, setScrollChat, sleep } =
   window.HUD;
 
 let sessionId = null;
@@ -667,22 +667,30 @@ function renderOsmLayerResults(container, data) {
 
   const meta = document.createElement("div");
   meta.className = "query-meta";
+  const countLabel = layer.dataset === "buildings" ? "bina" : "yol";
   meta.innerHTML = [
     `<strong>${layer.item_title}</strong>`,
     layer.place,
-    `${layer.found_count} yol`,
+    `${layer.found_count} ${countLabel}`,
+    layer.dataset && `dataset: ${layer.dataset}`,
     layer.service_url && `<a href="${layer.service_url}" target="_blank" rel="noopener noreferrer">Servis URL</a>`,
   ]
     .filter(Boolean)
     .join(" · ");
   block.appendChild(meta);
 
-  if (layer.roads_preview?.length) {
+  const previewItems = layer.buildings_preview || layer.roads_preview || [];
+  if (previewItems.length) {
     const list = document.createElement("ul");
     list.className = "seed-preview-list";
-    layer.roads_preview.forEach((road) => {
+    previewItems.forEach((item) => {
       const li = document.createElement("li");
-      li.textContent = `${road.ad} (${road.yol_tipi})`;
+      if (item.yol_tipi) {
+        li.textContent = `${item.ad} (${item.yol_tipi})`;
+      } else {
+        const kat = item.kat ? `, ${item.kat} kat` : "";
+        li.textContent = `${item.ad} (${item.bina_tipi || "bina"}${kat})`;
+      }
       list.appendChild(li);
     });
     block.appendChild(list);
@@ -1342,10 +1350,24 @@ function initCommandPalette() {
     },
     {
       id: "theme-toggle",
-      label: "Temayı değiştir (Cyan / Amber)",
+      label: "Temayı değiştir (HUD / Klasik)",
       hint: "Görünüm",
-      keywords: "tema renk",
-      run: () => themeToggleBtn?.click(),
+      keywords: "tema arayuz klasik hud",
+      run: () => cycleUiTheme(),
+    },
+    {
+      id: "theme-hud",
+      label: "HUD Intelligence teması",
+      hint: "Görünüm",
+      keywords: "tema hud cyber",
+      run: () => setUiTheme("hud"),
+    },
+    {
+      id: "theme-classic",
+      label: "Klasik sade tema",
+      hint: "Görünüm",
+      keywords: "tema klasik sade minimal",
+      run: () => setUiTheme("classic"),
     },
     {
       id: "split-map",
@@ -1415,9 +1437,6 @@ async function runBootAndStart() {
   loadReduceMotion();
   loadMapSplit();
   sessionTimeline.bind();
-  if (!document.body.classList.contains("reduce-motion")) {
-    particleField.init();
-  }
   initCommandPalette();
 
   await runBootSequence((line, idx) => {

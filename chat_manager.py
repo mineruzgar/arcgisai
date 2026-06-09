@@ -25,8 +25,11 @@ from poi_manager import (
     POIError,
     build_map_point_preview,
     build_poi_highlight_preview,
+    buildings_to_geodataframe,
+    fetch_osm_buildings,
     fetch_osm_roads,
     fetch_pois,
+    normalize_osm_dataset,
     find_poi_by_name,
     parse_category_from_text,
     parse_map_point_intent,
@@ -186,8 +189,9 @@ Kullanıcı "aktar", "import", "katmana ekle", "sisteme yaz" derse portal_poi_im
     "source": "osm"
   }
 }
-dataset: "roads" (yol ağı / polyline katmanı)
-Kullanıcı "yol katmanı oluştur", "yolları çek", "OSM yol ağı" derse portal_osm_layer kullan.
+dataset: "roads" (yol ağı / polyline) veya "buildings" (bina poligonları)
+Kullanıcı "yol katmanı oluştur", "yolları çek", "OSM yol ağı" derse dataset: roads.
+Kullanıcı "bina katmanı", "binaları çek", "yapı katmanı" derse dataset: buildings.
 layer_title snake_case İngilizce/Türkçe karaktersiz olmalı.
 
 12. "layer_filter_preview" — Katmandaki veriyi filtreleyip önizlemek için:
@@ -271,7 +275,7 @@ KURALLAR:
 - Kullanıcı katmana örnek/test verisi eklemek isterse portal_layer_seed kullan
 - Dış kaynaktan POI araması (eczane, büfe, market vb.) için portal_poi_search kullan; portal_layer_query değil
 - POI sonuçlarını katmana yazmak için portal_poi_import kullan
-- OSM'den yeni yol katmanı oluşturma istenirse portal_osm_layer kullan
+- OSM'den yeni vektör katmanı (yol/bina) oluşturma istenirse portal_osm_layer kullan
 - Uzunluk/mesafe filtresi ve önizleme istenirse portal_spatial_analysis kullan (relation: all + min_length filter)
 - Tampon, kesişim, içinde/dışında, en yakın gibi coğrafi işlemler için portal_spatial_analysis kullan
 - Her koşul/katman için ayrı intent UYDURMA; portal_spatial_analysis ile parametreleri doldur
@@ -1023,7 +1027,7 @@ def _execute_portal_poi_import(
 
 def _run_osm_layer_create(osm_params: dict[str, Any]) -> dict[str, Any]:
     place = osm_params.get("place") or ""
-    dataset = (osm_params.get("dataset") or "roads").lower()
+    dataset = normalize_osm_dataset(osm_params.get("dataset") or "roads")
     source = (osm_params.get("source") or "osm").lower()
     layer_title = osm_params.get("layer_title") or sanitize_service_name(f"{place}_{dataset}")
 
@@ -1033,39 +1037,52 @@ def _run_osm_layer_create(osm_params: dict[str, Any]) -> dict[str, Any]:
     if source != "osm":
         return {"type": "message", "message": f"'{source}' kaynağı henüz desteklenmiyor."}
 
-    if dataset not in ("roads", "yol", "yollar"):
+    if dataset not in ("roads", "buildings"):
+        known = ", ".join(sorted({"roads", "buildings"}))
         return {
             "type": "message",
-            "message": f"Desteklenmeyen dataset: {dataset}. Şimdilik dataset: roads kullanın.",
+            "message": f"Desteklenmeyen dataset: {dataset}. Desteklenenler: {known}.",
         }
 
     try:
-        roads = fetch_osm_roads(place)
-        gdf = roads_to_geodataframe(roads)
+        if dataset == "buildings":
+            features = fetch_osm_buildings(place)
+            gdf = buildings_to_geodataframe(features)
+            feature_label = "bina"
+            preview = [
+                {"ad": item.name, "bina_tipi": item.building_type, "kat": item.levels}
+                for item in features[:10]
+            ]
+            preview_key = "buildings_preview"
+        else:
+            features = fetch_osm_roads(place)
+            gdf = roads_to_geodataframe(features)
+            feature_label = "yol"
+            preview = [
+                {"ad": item.name, "yol_tipi": item.highway_type}
+                for item in features[:10]
+            ]
+            preview_key = "roads_preview"
+
         publish_result = publish_geodataframe_layer(gdf, title=layer_title)
     except POIError as exc:
         return {"type": "message", "message": str(exc)}
     except GISError as exc:
         return {"type": "message", "message": str(exc)}
 
-    preview = [
-        {"ad": road.name, "yol_tipi": road.highway_type}
-        for road in roads[:10]
-    ]
-
     return {
         "type": "osm_layer_results",
         "message": (
-            f"{place} bölgesinden {len(roads)} yol çekildi ve "
+            f"{place} bölgesinden {len(features)} {feature_label} çekildi ve "
             f"'{publish_result['item_title']}' katmanı olarak yayınlandı."
         ),
         "osm_layer": {
             **publish_result,
             "place": place,
-            "dataset": "roads",
+            "dataset": dataset,
             "source": source,
-            "found_count": len(roads),
-            "roads_preview": preview,
+            "found_count": len(features),
+            preview_key: preview,
         },
     }
 

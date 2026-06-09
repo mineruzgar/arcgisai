@@ -33,11 +33,14 @@ from gis_manager import (
 from llm_manager import SchemaValidationError
 from poi_manager import (
     POIError,
+    buildings_to_geodataframe,
+    fetch_osm_buildings,
     fetch_osm_pois,
     fetch_osm_roads,
     fetch_pois,
     list_osm_datasets,
     list_poi_categories,
+    normalize_osm_dataset,
     pois_to_layer_features,
     roads_to_geodataframe,
     sanitize_service_name,
@@ -331,20 +334,30 @@ def portal_poi_import(item_id: str, body: PoiImportRequest):
 def create_osm_layer(body: OsmLayerRequest):
     if body.source.lower() != "osm":
         raise HTTPException(status_code=400, detail="Şimdilik yalnızca source=osm destekleniyor.")
-    if body.dataset.lower() not in ("roads", "yol", "yollar"):
-        raise HTTPException(status_code=400, detail="Şimdilik yalnızca dataset=roads destekleniyor.")
 
-    title = body.layer_title or sanitize_service_name(f"{body.place}_{body.dataset}")
+    dataset = normalize_osm_dataset(body.dataset)
+    if dataset not in ("roads", "buildings"):
+        raise HTTPException(
+            status_code=400,
+            detail="Desteklenen dataset değerleri: roads, buildings.",
+        )
+
+    title = body.layer_title or sanitize_service_name(f"{body.place}_{dataset}")
     try:
-        roads = fetch_osm_roads(body.place)
-        gdf = roads_to_geodataframe(roads)
+        if dataset == "buildings":
+            features = fetch_osm_buildings(body.place)
+            gdf = buildings_to_geodataframe(features)
+        else:
+            features = fetch_osm_roads(body.place)
+            gdf = roads_to_geodataframe(features)
+
         result = publish_geodataframe_layer(gdf, title=title)
         return {
             **result,
             "place": body.place,
-            "dataset": "roads",
+            "dataset": dataset,
             "source": body.source,
-            "found_count": len(roads),
+            "found_count": len(features),
         }
     except POIError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

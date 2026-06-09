@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 import geopandas as gpd
-from shapely.geometry import LineString
+from shapely.geometry import LineString, Polygon
 
 from config import get_poi_config
 
@@ -54,6 +54,23 @@ OSM_DATASETS: dict[str, str] = {
     "roads": "Yol ağı",
     "yol": "Yol ağı",
     "yollar": "Yol ağı",
+    "buildings": "Bina katmanı",
+    "building": "Bina katmanı",
+    "bina": "Bina katmanı",
+    "binalar": "Bina katmanı",
+}
+
+OSM_DATASET_ALIASES: dict[str, str] = {
+    "roads": "roads",
+    "road": "roads",
+    "yol": "roads",
+    "yollar": "roads",
+    "yolagi": "roads",
+    "buildings": "buildings",
+    "building": "buildings",
+    "bina": "buildings",
+    "binalar": "buildings",
+    "yapi": "buildings",
 }
 
 
@@ -65,6 +82,16 @@ class RoadRecord:
     coordinates: list[tuple[float, float]]  # (lon, lat)
     surface: str = ""
     oneway: str = ""
+
+
+@dataclass
+class BuildingRecord:
+    name: str
+    building_type: str
+    osm_id: str
+    coordinates: list[tuple[float, float]]  # (lon, lat) kapalı halka
+    levels: str = ""
+    address: str = ""
 
 
 class POIError(Exception):
@@ -171,6 +198,33 @@ def _build_roads_overpass_query(bbox: dict[str, Any]) -> str:
 );
 out geom;
 """
+
+
+def _build_buildings_overpass_query(bbox: dict[str, Any]) -> str:
+    south, west, north, east = bbox["south"], bbox["west"], bbox["north"], bbox["east"]
+    bbox_str = f"{south},{west},{north},{east}"
+    return f"""
+[out:json][timeout:90];
+(
+  way["building"]({bbox_str});
+);
+out geom;
+"""
+
+
+def normalize_osm_dataset(dataset: str) -> str:
+    """OSM dataset adını kanonik tipe çevirir (roads | buildings)."""
+    normalized = (
+        dataset.strip()
+        .lower()
+        .replace("ı", "i")
+        .replace("ğ", "g")
+        .replace("ü", "u")
+        .replace("ö", "o")
+        .replace("ş", "s")
+        .replace("ç", "c")
+    )
+    return OSM_DATASET_ALIASES.get(normalized, normalized)
 
 
 def sanitize_service_name(title: str) -> str:
@@ -309,6 +363,83 @@ def roads_to_geodataframe(roads: list[RoadRecord]) -> gpd.GeoDataFrame:
 
     gdf = gpd.GeoDataFrame(rows, geometry="geometry", crs="EPSG:4326")
     return gdf
+
+
+def _way_to_building(element: dict[str, Any]) -> Optional[BuildingRecord]:
+    geometry = element.get("geometry") or []
+    if len(geometry) < 3:
+        return None
+
+    coordinates = [(float(point["lon"]), float(point["lat"])) for point in geometry]
+    if coordinates[0] != coordinates[-1]:
+        coordinates.append(coordinates[0])
+    if len(coordinates) < 4:
+        return None
+
+    tags = element.get("tags") or {}
+    building_type = (tags.get("building") or "yes")[:64]
+    name = tags.get("name") or tags.get("addr:housename") or f"bina_{element.get('id', '')}"
+    address_parts = [
+        tags.get("addr:street"),
+        tags.get("addr:housenumber"),
+        tags.get("addr:suburb") or tags.get("addr:neighbourhood"),
+    ]
+    address = ", ".join(part for part in address_parts if part)
+
+    return BuildingRecord(
+        name=name[:255],
+        building_type=building_type,
+        osm_id=f"way/{element.get('id', '')}",
+        coordinates=coordinates,
+        levels=(tags.get("building:levels") or tags.get("levels") or "")[:16],
+        address=address[:255],
+    )
+
+
+def fetch_osm_buildings(place: str) -> list[BuildingRecord]:
+    """Belirtilen konumda OSM bina poligonlarını getirir."""
+    bbox = geocode_place(place)
+    query = _build_buildings_overpass_query(bbox)
+    data = _http_post_json(OVERPASS_URL, query)
+
+    seen: set[str] = set()
+    buildings: list[BuildingRecord] = []
+
+    for element in data.get("elements", []):
+        if element.get("type") != "way":
+            continue
+        building = _way_to_building(element)
+        if not building or building.osm_id in seen:
+            continue
+        seen.add(building.osm_id)
+        buildings.append(building)
+
+    buildings.sort(key=lambda record: record.name.lower())
+    return buildings
+
+
+def buildings_to_geodataframe(buildings: list[BuildingRecord]) -> gpd.GeoDataFrame:
+    """Bina kayıtlarını GeoDataFrame'e dönüştürür."""
+    if not buildings:
+        raise POIError("Aktarılacak bina bulunamadı.")
+
+    rows: list[dict[str, Any]] = []
+    for building in buildings:
+        polygon = Polygon(building.coordinates)
+        if not polygon.is_valid:
+            polygon = polygon.buffer(0)
+        rows.append(
+            {
+                "ad": building.name,
+                "bina_tipi": building.building_type,
+                "kat": building.levels,
+                "adres": building.address,
+                "osm_id": building.osm_id,
+                "geometry": polygon,
+            }
+        )
+
+    return gpd.GeoDataFrame(rows, geometry="geometry", crs="EPSG:4326")
 
 
 def default_road_layer_schema(service_name: str) -> dict[str, Any]:

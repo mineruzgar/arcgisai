@@ -7,8 +7,10 @@
   <title>ArcGIS AI</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500;600;700&family=Share+Tech+Mono&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Orbitron:wght@400;500;600;700&family=Share+Tech+Mono&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="themes.css" />
+  <script src="theme-init.js"></script>
 </head>
 <body class="boot-active">
   <div class="boot-overlay" id="bootOverlay">
@@ -40,6 +42,27 @@
     <div class="hud-vignette"></div>
   </div>
 
+  <div class="classic-geo-bg" id="classicGeoBg" aria-hidden="true">
+    <canvas id="classicGeoCanvas" class="classic-geo-canvas"></canvas>
+    <svg class="geo-topo-lines" viewBox="0 0 1200 800" preserveAspectRatio="none">
+      <path class="geo-contour geo-c1" d="M0,420 C200,380 350,460 520,400 S900,350 1200,390" />
+      <path class="geo-contour geo-c2" d="M0,520 C180,480 400,560 600,500 S950,440 1200,480" />
+      <path class="geo-contour geo-c3" d="M0,300 C250,260 450,340 700,280 S1000,220 1200,260" />
+      <path class="geo-contour geo-c4" d="M0,620 C220,580 480,650 720,590 S1020,530 1200,570" />
+    </svg>
+    <div class="geo-grid-layer"></div>
+    <div class="geo-compass" title="Kuzey">
+      <span class="geo-compass-n">N</span>
+      <span class="geo-compass-ring"></span>
+    </div>
+    <div class="geo-scale-bar"><span></span><em>2 km</em></div>
+    <div class="geo-coord geo-coord-tl">38°43′12″N · 35°29′08″E</div>
+    <div class="geo-coord geo-coord-br">Kayseri · Melikgazi İlçesi</div>
+    <div class="geo-pin geo-pin-1"></div>
+    <div class="geo-pin geo-pin-2"></div>
+    <div class="geo-pin geo-pin-3"></div>
+  </div>
+
   <div class="app">
     <header class="header hud-panel">
       <span class="hud-corner hud-corner-tl"></span>
@@ -54,9 +77,11 @@
           <span class="logo-ring ring-3"></span>
           <span class="logo-dot"></span>
         </div>
-        <div>
+        <div class="header-titles">
           <h1>ARC<span class="hud-accent">·</span>GIS <span class="hud-label-thin">INTELLIGENCE</span></h1>
+          <h1 class="classic-title">MELİKGAZİ <span class="classic-title-sub">CBS Portal</span></h1>
           <p class="subtitle">Coğrafi Veri Asistanı // Portal Keşif Modülü</p>
+          <p class="subtitle classic-subtitle">Melikgazi Belediyesi Coğrafi Bilgi Sistemi</p>
         </div>
       </div>
 
@@ -78,7 +103,7 @@
         <button type="button" class="btn-icon" id="fullscreenBtn" title="Tam ekran HUD (F11)" aria-label="Tam ekran">
           ⛶
         </button>
-        <button type="button" class="btn-icon" id="themeToggleBtn" title="Tema değiştir (Cyan / Amber)" aria-label="Tema">
+        <button type="button" class="btn-icon" id="themeToggleBtn" title="Tema değiştir (HUD / Klasik)" aria-label="Tema değiştir">
           ◐
         </button>
         <button type="button" class="btn-icon" id="soundToggleBtn" title="Ses efektleri" aria-label="Ses efektleri">
@@ -221,6 +246,7 @@
     <div class="processing-text">İŞLENİYOR</div>
   </div>
 
+  <script src="classic-geo.js"></script>
   <script src="hud-effects.js"></script>
   <script src="renderer.js"></script>
 </body>

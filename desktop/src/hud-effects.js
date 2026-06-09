@@ -480,32 +480,9 @@
       this.waveCanvas = document.getElementById("waveformCanvas");
       if (this.waveCanvas) this.waveCtx = this.waveCanvas.getContext("2d");
       const themeBtn = document.getElementById("themeToggleBtn");
-      themeBtn?.addEventListener("click", () => this.toggleTheme());
-      this.loadTheme();
+      themeBtn?.addEventListener("click", () => cycleUiTheme());
+      loadUiTheme();
       this.setMode("idle");
-    }
-
-    loadTheme() {
-      const saved = localStorage.getItem("arcgis-theme");
-      const themeBtn = document.getElementById("themeToggleBtn");
-      if (saved === "amber") {
-        document.documentElement.dataset.theme = "amber";
-        themeBtn?.classList.add("active-theme-amber");
-      }
-    }
-
-    toggleTheme() {
-      const isAmber = document.documentElement.dataset.theme === "amber";
-      const themeBtn = document.getElementById("themeToggleBtn");
-      if (isAmber) {
-        delete document.documentElement.dataset.theme;
-        localStorage.setItem("arcgis-theme", "cyan");
-        themeBtn?.classList.remove("active-theme-amber");
-      } else {
-        document.documentElement.dataset.theme = "amber";
-        localStorage.setItem("arcgis-theme", "amber");
-        themeBtn?.classList.add("active-theme-amber");
-      }
     }
 
     setMode(mode) {
@@ -1488,12 +1465,89 @@
     }
   }
 
+  const UI_THEME_ORDER = ["hud", "hud-amber", "classic"];
+
+  const UI_THEME_LABELS = {
+    hud: "HUD Intelligence",
+    "hud-amber": "HUD Amber",
+    classic: "Klasik",
+  };
+
+  function getCurrentUiTheme() {
+    const saved = localStorage.getItem("arcgis-ui-theme");
+    if (saved && UI_THEME_ORDER.includes(saved)) return saved;
+    if (localStorage.getItem("arcgis-theme") === "amber") return "hud-amber";
+    return "hud";
+  }
+
+  function syncParticlesForTheme(theme) {
+    if (theme === "classic" || document.body.classList.contains("reduce-motion")) {
+      particleField.stop();
+    } else {
+      particleField.init();
+    }
+    if (global.ClassicGeo) {
+      if (theme === "classic" && !document.body.classList.contains("reduce-motion")) {
+        global.ClassicGeo.start();
+      } else {
+        global.ClassicGeo.stop();
+      }
+    }
+  }
+
+  function applyUiTheme(theme) {
+    const themeBtn = document.getElementById("themeToggleBtn");
+    const root = document.documentElement;
+
+    root.dataset.uiTheme = theme === "classic" ? "classic" : "hud";
+    themeBtn?.classList.remove("active-theme-amber", "active-theme-classic", "active-theme-hud");
+
+    if (theme === "classic") {
+      delete root.dataset.theme;
+      themeBtn?.classList.add("active-theme-classic");
+      if (themeBtn) themeBtn.textContent = "▣";
+    } else if (theme === "hud-amber") {
+      root.dataset.theme = "amber";
+      themeBtn?.classList.add("active-theme-amber", "active-theme-hud");
+      if (themeBtn) themeBtn.textContent = "◐";
+    } else {
+      delete root.dataset.theme;
+      themeBtn?.classList.add("active-theme-hud");
+      if (themeBtn) themeBtn.textContent = "◐";
+    }
+
+    localStorage.setItem("arcgis-ui-theme", theme);
+    if (theme === "hud-amber") {
+      localStorage.setItem("arcgis-theme", "amber");
+    } else if (theme === "hud") {
+      localStorage.setItem("arcgis-theme", "cyan");
+    }
+
+    const label = UI_THEME_LABELS[theme] || theme;
+    if (themeBtn) {
+      themeBtn.title = `Tema: ${label} (tıkla: değiştir)`;
+    }
+
+    syncParticlesForTheme(theme);
+  }
+
+  function loadUiTheme() {
+    applyUiTheme(getCurrentUiTheme());
+  }
+
+  function cycleUiTheme() {
+    const current = getCurrentUiTheme();
+    const next = UI_THEME_ORDER[(UI_THEME_ORDER.indexOf(current) + 1) % UI_THEME_ORDER.length];
+    applyUiTheme(next);
+    return next;
+  }
+
   function toggleReduceMotion() {
     const on = document.body.classList.toggle("reduce-motion");
     localStorage.setItem("arcgis-reduce-motion", on ? "1" : "0");
     document.getElementById("reduceMotionBtn")?.classList.toggle("active", on);
     if (on) particleField.stop();
-    else particleField.init();
+    else syncParticlesForTheme(getCurrentUiTheme());
   }
 
   function loadReduceMotion() {
@@ -1579,6 +1633,10 @@
     loadFullscreenHud,
     toggleReduceMotion,
     loadReduceMotion,
+    loadUiTheme,
+    cycleUiTheme,
+    getCurrentUiTheme,
+    setUiTheme: applyUiTheme,
     openMapSplit,
     closeMapSplit,
     loadMapSplit,
