@@ -3,6 +3,8 @@ const API_BASE = window.arcgisAI?.apiBaseUrl || "http://127.0.0.1:8765";
 const chatMessages = document.getElementById("chatMessages");
 const messageInput = document.getElementById("messageInput");
 const sendBtn = document.getElementById("sendBtn");
+const excelUploadBtn = document.getElementById("excelUploadBtn");
+const excelFileInput = document.getElementById("excelFileInput");
 const chatInputArea = document.getElementById("chatInputArea");
 const phaseBadge = document.getElementById("phaseBadge");
 const schemaEmpty = document.getElementById("schemaEmpty");
@@ -31,6 +33,7 @@ let isLoading = false;
 let pendingQuestion = null;
 let lastFilterPreview = null;
 let lastSpatialContext = null;
+let lastExcelMapPayload = null;
 
 const PHASE_LABELS = {
   chatting: "SOHBET MODU",
@@ -40,9 +43,15 @@ const PHASE_LABELS = {
 };
 
 async function api(path, options = {}) {
+  const headers = { ...(options.headers || {}) };
+  const isFormData = typeof FormData !== "undefined" && options.body instanceof FormData;
+  if (!isFormData && !headers["Content-Type"]) {
+    headers["Content-Type"] = "application/json";
+  }
+
   const res = await fetch(`${API_BASE}${path}`, {
-    headers: { "Content-Type": "application/json" },
     ...options,
+    headers,
   });
 
   const data = await res.json().catch(() => ({}));
@@ -50,6 +59,18 @@ async function api(path, options = {}) {
     throw new Error(formatApiError(data.detail, res.status));
   }
   return data;
+}
+
+async function uploadExcelFile(file) {
+  if (!sessionId) {
+    throw new Error("Oturum henüz hazır değil.");
+  }
+  const form = new FormData();
+  form.append("file", file);
+  return api(`/api/sessions/${sessionId}/excel`, {
+    method: "POST",
+    body: form,
+  });
 }
 
 function formatApiError(detail, status) {
@@ -216,6 +237,152 @@ function showSchema(schema) {
   schemaJson.classList.remove("hidden");
   schemaPanelTitle.textContent = "JSON Önizleme";
   schemaJson.textContent = JSON.stringify(schema, null, 2);
+}
+
+function showExcelPreviewPanel(excelPreview, schema) {
+  if (!excelPreview) {
+    showSchema(schema || null);
+    return;
+  }
+
+  schemaEmpty.classList.add("hidden");
+  schemaJson.classList.add("hidden");
+  filterPreviewPanel.classList.remove("hidden");
+  filterPreviewPanel.classList.add("holo-reveal");
+  schemaPanelTitle.textContent = "Excel Katman Önizleme";
+
+  const fieldLabels = {};
+  (schema?.fields || []).forEach((field) => {
+    fieldLabels[field.name] = field.alias || field.name;
+  });
+
+  filterPreviewStats.innerHTML = [
+    `<strong>${excelPreview.filename}</strong>`,
+    `Koordinat: ${excelPreview.lat_column} / ${excelPreview.lon_column}`,
+    `${excelPreview.imported_count} / ${excelPreview.row_count} kayıt içe aktarıldı`,
+    excelPreview.skipped_count ? `${excelPreview.skipped_count} satır atlandı` : null,
+    schema?.service_name ? `Servis: ${schema.service_name}` : null,
+  ]
+    .filter(Boolean)
+    .join("<br>");
+
+  const rows = excelPreview.preview_rows || [];
+  const columns = ["_lat", "_lon", ...Object.keys(fieldLabels)];
+  const thead = filterPreviewPanel.querySelector("thead tr");
+  if (thead) {
+    thead.innerHTML = columns
+      .map((col) => {
+        if (col === "_lat") return "<th>ENLEM</th>";
+        if (col === "_lon") return "<th>BOYLAM</th>";
+        return `<th>${fieldLabels[col] || col}</th>`;
+      })
+      .join("");
+  }
+
+  filterPreviewBody.innerHTML = "";
+  rows.forEach((row) => {
+    const tr = document.createElement("tr");
+    tr.innerHTML = columns
+      .map((col) => `<td>${row[col] ?? "—"}</td>`)
+      .join("");
+    filterPreviewBody.appendChild(tr);
+  });
+
+  if (schema) {
+    schemaJson.classList.remove("hidden");
+    schemaJson.textContent = JSON.stringify(schema, null, 2);
+  }
+}
+
+function renderExcelPreview(container, data) {
+  const preview = data.excel_preview;
+  if (!preview) return;
+
+  showExcelPreviewPanel(preview, data.schema);
+
+  if (data.map_preview) {
+    lastExcelMapPayload = data;
+    openMapWindow(data);
+    telemetry.log(`Excel harita önizlemesi: ${preview.imported_count} kayıt`);
+    sessionTimeline.push("spatial", `${preview.imported_count} Excel kaydı haritada`);
+  }
+
+  const block = document.createElement("div");
+  block.className = "filter-results holo-card excel-preview-card";
+
+  const meta = document.createElement("div");
+  meta.className = "query-meta";
+  meta.innerHTML = [
+    `<strong>${preview.filename}</strong>`,
+    `${preview.imported_count} / ${preview.row_count} kayıt`,
+    preview.skipped_count ? `${preview.skipped_count} atlandı` : null,
+    preview.preview_rows?.length
+      ? `Tabloda ilk ${preview.preview_rows.length} kayıt`
+      : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  block.appendChild(meta);
+
+  if (!preview.preview_rows?.length) {
+    const empty = document.createElement("div");
+    empty.className = "search-empty";
+    empty.textContent = "Önizlenecek kayıt bulunamadı.";
+    block.appendChild(empty);
+    container.appendChild(block);
+    return;
+  }
+
+  const fieldLabels = {};
+  (data.schema?.fields || []).forEach((field) => {
+    fieldLabels[field.name] = field.alias || field.name;
+  });
+  const columns = ["_lat", "_lon", ...Object.keys(fieldLabels)];
+
+  const tableWrap = document.createElement("div");
+  tableWrap.className = "query-table-wrap";
+  const table = document.createElement("table");
+  table.className = "query-table";
+  const thead = document.createElement("thead");
+  const headRow = document.createElement("tr");
+  columns.forEach((col) => {
+    const th = document.createElement("th");
+    if (col === "_lat") th.textContent = "ENLEM";
+    else if (col === "_lon") th.textContent = "BOYLAM";
+    else th.textContent = fieldLabels[col] || col;
+    headRow.appendChild(th);
+  });
+  thead.appendChild(headRow);
+  table.appendChild(thead);
+
+  const tbody = document.createElement("tbody");
+  preview.preview_rows.forEach((row) => {
+    const tr = document.createElement("tr");
+    tr.innerHTML = columns.map((col) => `<td>${row[col] ?? "—"}</td>`).join("");
+    tbody.appendChild(tr);
+  });
+  table.appendChild(tbody);
+  tableWrap.appendChild(table);
+  block.appendChild(tableWrap);
+
+  const actions = document.createElement("div");
+  actions.className = "filter-preview-actions";
+  const mapBtn = document.createElement("button");
+  mapBtn.type = "button";
+  mapBtn.className = "btn btn-secondary btn-sm";
+  mapBtn.innerHTML = '<span class="btn-text">HARİTADA GÖSTER</span>';
+  mapBtn.addEventListener("click", () => {
+    if (lastExcelMapPayload) openMapWindow(lastExcelMapPayload);
+  });
+  actions.appendChild(mapBtn);
+  block.appendChild(actions);
+
+  const hint = document.createElement("div");
+  hint.className = "filter-preview-hint";
+  hint.textContent =
+    "Sağ panelde tablo ve şema özeti var. Yayınlamak için aşağıdaki seçeneklerden birini seçin.";
+  block.appendChild(hint);
+  container.appendChild(block);
 }
 
 function showFilterPreviewPanel(preview) {
@@ -656,6 +823,44 @@ function renderPoiImportResults(container, data) {
   container.appendChild(block);
 }
 
+function renderFieldUpdateResults(container, data) {
+  const update = data.field_update;
+  if (!update) return;
+
+  showItemDetailPanel(update);
+
+  const block = document.createElement("div");
+  block.className = "seed-results";
+
+  const meta = document.createElement("div");
+  meta.className = "query-meta";
+  meta.innerHTML = [
+    `<strong>${update.item_title}</strong>`,
+    update.field_name && `Alan: ${update.field_name}`,
+    update.field_added ? "yeni alan eklendi" : null,
+    update.updated_count != null && `${update.updated_count} kayıt güncellendi`,
+    update.populate_mode && `mod: ${update.populate_mode}`,
+    update.where && update.where !== "1=1" ? `where: ${update.where}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  block.appendChild(meta);
+
+  if (update.preview?.length) {
+    const list = document.createElement("ul");
+    list.className = "seed-preview-list";
+    update.preview.forEach((row) => {
+      const li = document.createElement("li");
+      const field = update.field_name;
+      li.textContent = field && row[field] ? String(row[field]) : JSON.stringify(row);
+      list.appendChild(li);
+    });
+    block.appendChild(list);
+  }
+
+  container.appendChild(block);
+}
+
 function renderOsmLayerResults(container, data) {
   const layer = data.osm_layer;
   if (!layer) return;
@@ -930,6 +1135,10 @@ async function handleAssistantResponseAsync(data, options = {}) {
     showSchema(data.schema);
   }
 
+  if (data.type === "excel_preview" && data.excel_preview) {
+    renderExcelPreview(bubble, data);
+  }
+
   if (data.type === "search_results") {
     renderSearchResults(bubble, data);
   }
@@ -944,6 +1153,10 @@ async function handleAssistantResponseAsync(data, options = {}) {
 
   if (data.type === "seed_results" && data.seed) {
     renderSeedResults(bubble, data);
+  }
+
+  if (data.type === "field_update_results" && data.field_update) {
+    renderFieldUpdateResults(bubble, data);
   }
 
   if (data.type === "poi_search_results" && data.poi_search) {
@@ -1085,7 +1298,8 @@ async function publishSchema(publishMode) {
     });
 
     updatePhase(data.phase);
-    addSystemMessage("Katman başarıyla yayınlandı!", "success");
+    const imported = data.imported_count ? ` (${data.imported_count} kayıt aktarıldı)` : "";
+    addSystemMessage(`Katman başarıyla yayınlandı!${imported}`, "success");
 
     const urlEl = document.createElement("div");
     urlEl.className = "service-url";
@@ -1271,14 +1485,14 @@ async function initSession() {
     const bubble = addMessage("assistant", "");
     bubble.classList.add("decode-target");
     try {
-      await presentAssistantMessage(bubble, data.message, { live: false, speak: true });
+      await presentAssistantMessage(bubble, data.message, { live: false, speak: speech.enabled });
     } catch (err) {
       setVoiceStatus(`TTS: ${err.message || "OpenAI bağlantı hatası"}`);
     }
     telemetry.log("Oturum başlatıldı");
     sessionTimeline.push("system", "Oturum başladı");
 
-    if (liveDialog) {
+    if (liveDialog && localStorage.getItem("arcgis-live-dialog") === "1") {
       telemetry.log("Canlı diyalog başlatılıyor");
       await liveDialog.startDialogue();
     }
@@ -1479,8 +1693,41 @@ async function runBootAndStart() {
 
 sendBtn.addEventListener("click", sendMessage);
 
+if (excelUploadBtn && excelFileInput) {
+  excelUploadBtn.addEventListener("click", () => {
+    if (!isLoading) excelFileInput.click();
+  });
+
+  excelFileInput.addEventListener("change", async () => {
+    const file = excelFileInput.files?.[0];
+    excelFileInput.value = "";
+    if (!file || isLoading) return;
+
+    setLoading(true);
+    addMessage("user", `Excel yüklendi: ${file.name}`);
+    sessionTimeline.push("user", `Excel: ${file.name}`);
+
+    try {
+      const data = await uploadExcelFile(file);
+      await handleAssistantResponseAsync(data);
+    } catch (err) {
+      addSystemMessage(`Excel hatası: ${err.message}`, "error");
+      sound.playError().catch(() => {});
+      telemetry.recordError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  });
+}
+
 if (showMapBtn) {
-  showMapBtn.addEventListener("click", () => fetchAndOpenMap(lastSpatialContext));
+  showMapBtn.addEventListener("click", () => {
+    if (lastExcelMapPayload?.map_preview) {
+      openMapWindow(lastExcelMapPayload);
+      return;
+    }
+    fetchAndOpenMap(lastSpatialContext);
+  });
 }
 
 function setVoiceStatus(text) {
@@ -1548,6 +1795,8 @@ if (soundToggleBtn) {
 }
 
 if (ttsToggleBtn) {
+  ttsToggleBtn.classList.toggle("muted", !speech.enabled);
+  ttsToggleBtn.classList.toggle("active", speech.enabled);
   ttsToggleBtn.addEventListener("click", () => {
     const enabled = speech.toggle();
     ttsToggleBtn.classList.toggle("muted", !enabled);

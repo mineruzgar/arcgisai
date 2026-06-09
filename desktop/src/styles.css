@@ -560,6 +560,15 @@ body.is-processing .hud-radar {
   display: none;
 }
 
+.btn-excel {
+  flex: 0 0 auto;
+  min-width: 72px;
+}
+
+.excel-file-input {
+  display: none;
+}
+
 .input-prefix {
   display: flex;
   align-items: center;

@@ -97,6 +97,43 @@ def create_table_from_schema(schema: dict[str, Any]) -> str:
     return table_name
 
 
+def load_geodataframe_to_table(schema: dict[str, Any], gdf: Any) -> int:
+    """GeoDataFrame kayıtlarını şemaya uygun PostGIS tablosuna yazar."""
+    table_name = _validate_table_name(schema["service_name"])
+    field_names = [field["name"] for field in schema.get("fields", [])]
+
+    missing = [name for name in field_names if name not in gdf.columns]
+    if missing:
+        raise DatabaseError(f"GeoDataFrame'de eksik alanlar: {', '.join(missing)}")
+
+    if field_names:
+        field_cols = ", ".join(field_names)
+        field_params = ", ".join(f":{name}" for name in field_names)
+        insert_sql = text(
+            f"INSERT INTO {table_name} ({field_cols}, geom) "
+            f"VALUES ({field_params}, ST_SetSRID(ST_GeomFromText(:wkt), 4326))"
+        )
+    else:
+        insert_sql = text(
+            f"INSERT INTO {table_name} (geom) "
+            f"VALUES (ST_SetSRID(ST_GeomFromText(:wkt), 4326))"
+        )
+
+    engine = get_engine()
+    inserted = 0
+    with engine.begin() as conn:
+        for _, row in gdf.iterrows():
+            geom = row.geometry
+            if geom is None or geom.is_empty:
+                continue
+            params: dict[str, Any] = {name: row[name] for name in field_names}
+            params["wkt"] = geom.wkt
+            conn.execute(insert_sql, params)
+            inserted += 1
+
+    return inserted
+
+
 def get_table_info(table_name: str) -> list[dict[str, str]]:
     """Tablo kolon bilgilerini döner."""
     table_name = _validate_table_name(table_name)

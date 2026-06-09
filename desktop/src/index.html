@@ -109,10 +109,10 @@
         <button type="button" class="btn-icon" id="soundToggleBtn" title="Ses efektleri" aria-label="Ses efektleri">
           🔊
         </button>
-        <button type="button" class="btn-icon active" id="dialogToggleBtn" title="Canlı diyalog" aria-label="Canlı diyalog" aria-pressed="true">
+        <button type="button" class="btn-icon" id="dialogToggleBtn" title="Canlı diyalog" aria-label="Canlı diyalog" aria-pressed="false">
           🎙
         </button>
-        <button type="button" class="btn-icon" id="ttsToggleBtn" title="Sesli yanıt (TTS)" aria-label="Sesli yanıt">
+        <button type="button" class="btn-icon muted" id="ttsToggleBtn" title="Sesli yanıt (TTS)" aria-label="Sesli yanıt">
           🗣
         </button>
         <div class="phase-badge" id="phaseBadge">HAZIRLANIYOR</div>
@@ -147,6 +147,16 @@
             <canvas id="waveformCanvas" width="280" height="32"></canvas>
           </div>
           <div class="voice-status hidden" id="voiceStatus"></div>
+          <input
+            type="file"
+            id="excelFileInput"
+            class="excel-file-input"
+            accept=".xlsx,.xlsm,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+            hidden
+          />
+          <button type="button" id="excelUploadBtn" class="btn btn-secondary btn-excel" title="Excel dosyasından katman oluştur">
+            <span class="btn-text">EXCEL</span>
+          </button>
           <button id="sendBtn" class="btn btn-primary">
             <span class="btn-glow"></span>
             <span class="btn-text">GÖNDER</span>

@@ -114,7 +114,7 @@
   /* ── TTS — OpenAI neural (birincil) + macOS / web yedek ── */
   class SpeechOutput {
     constructor() {
-      this.enabled = true;
+      this.enabled = localStorage.getItem("arcgis-tts-enabled") === "1";
       this.synth = global.speechSynthesis;
       this.voice = null;
       this.nativeAvailable = global.arcgisAI?.platform === "darwin";
@@ -362,6 +362,7 @@
 
     toggle() {
       this.enabled = !this.enabled;
+      localStorage.setItem("arcgis-tts-enabled", this.enabled ? "1" : "0");
       if (!this.enabled) this.stop();
       return this.enabled;
     }
@@ -659,6 +660,7 @@
       this.toggleBtn.setAttribute("aria-pressed", String(this.active));
       this.toggleBtn.title = this.active ? "Canlı diyalog açık (duraklat)" : "Canlı diyalog kapalı (başlat)";
       document.body.classList.toggle("dialog-active", this.active);
+      localStorage.setItem("arcgis-live-dialog", this.active ? "1" : "0");
     }
 
     async startDialogue() {

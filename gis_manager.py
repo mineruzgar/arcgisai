@@ -8,6 +8,7 @@ import geopandas as gpd
 from arcgis.features import FeatureLayerCollection
 from arcgis.features.geo._accessor import GeoAccessor
 from arcgis.gis import GIS
+from shapely.geometry import shape
 from sqlalchemy.engine import Engine
 
 from config import get_arcgis_config
@@ -460,6 +461,303 @@ def _prepare_seed_features(
         prepared.append({"geometry": geometry, "attributes": attributes})
 
     return prepared[:50]
+
+
+FIELD_NAME_TRANSLATION = str.maketrans("ıİüÜöÖşŞçÇğĞ", "iiuuoossccgg")
+
+POPULATE_MODES: dict[str, str] = {
+    "streetview_url": "Google Street View bağlantısı",
+    "google_maps_url": "Google Maps konum bağlantısı",
+    "copy_field": "Başka alandan kopyala",
+    "constant": "Sabit değer",
+}
+
+
+def sanitize_field_name(name: str) -> str:
+    """ArcGIS alan adı için güvenli snake_case üretir."""
+    normalized = (name or "yeni_alan").translate(FIELD_NAME_TRANSLATION).lower()
+    normalized = re.sub(r"[^a-z0-9]+", "_", normalized)
+    normalized = re.sub(r"_+", "_", normalized).strip("_")
+    return (normalized[:64] or "yeni_alan")
+
+
+def _layer_field_map(layer: Any) -> dict[str, str]:
+    return {
+        (field.get("name") or "").lower(): field.get("name")
+        for field in layer.properties.get("fields", [])
+        if field.get("name")
+    }
+
+
+def _resolve_layer_field_name(layer: Any, field_name: str) -> Optional[str]:
+    return _layer_field_map(layer).get((field_name or "").lower())
+
+
+def _geometry_to_lat_lon(geometry: Any) -> Optional[tuple[float, float]]:
+    if geometry is None:
+        return None
+
+    if isinstance(geometry, dict):
+        if "x" in geometry and "y" in geometry:
+            return float(geometry["y"]), float(geometry["x"])
+        try:
+            centroid = shape(geometry).centroid
+            return float(centroid.y), float(centroid.x)
+        except Exception:
+            return None
+
+    if hasattr(geometry, "get"):
+        x = geometry.get("x")
+        y = geometry.get("y")
+        if x is not None and y is not None:
+            return float(y), float(x)
+
+    return None
+
+
+def _build_populate_value(
+    mode: str,
+    lat: float,
+    lon: float,
+    attributes: dict[str, Any],
+    populate: dict[str, Any],
+    field_map: dict[str, str],
+) -> Optional[str]:
+    if mode == "streetview_url":
+        return f"https://www.google.com/maps/@?api=1&map_action=pano&viewpoint={lat:.6f},{lon:.6f}"
+    if mode == "google_maps_url":
+        return f"https://www.google.com/maps?q={lat:.6f},{lon:.6f}"
+    if mode == "copy_field":
+        source = populate.get("source_field") or populate.get("from_field")
+        if not source:
+            return None
+        actual = field_map.get(str(source).lower())
+        if not actual:
+            return None
+        value = attributes.get(actual)
+        return None if value is None else str(value)
+    if mode == "constant":
+        value = populate.get("value")
+        return None if value is None else str(value)
+    return None
+
+
+def add_field_to_layer(
+    item_id: str,
+    field: dict[str, Any],
+    layer_index: int = 0,
+    gis: Optional[GIS] = None,
+) -> dict[str, Any]:
+    """Mevcut feature layer şemasına yeni alan ekler."""
+    gis = gis or connect_gis()
+
+    try:
+        item = gis.content.get(item_id)
+    except Exception as exc:
+        raise GISError(f"İçerik bulunamadı: {item_id}") from exc
+
+    if not item:
+        raise GISError(f"İçerik bulunamadı: {item_id}")
+
+    layer = _get_feature_layer(item, layer_index)
+    field_name = sanitize_field_name(field.get("name") or field.get("alias") or "yeni_alan")
+    existing = _layer_field_map(layer)
+
+    if field_name.lower() in existing:
+        return {
+            "item_id": item_id,
+            "item_title": item.title,
+            "layer_index": layer_index,
+            "layer_name": layer.properties.get("name", f"layer_{layer_index}"),
+            "field_name": existing[field_name.lower()],
+            "field_added": False,
+            "message": "Alan zaten mevcut.",
+        }
+
+    field_def = _build_field_definition(
+        {
+            "name": field_name,
+            "type": field.get("type") or "esriFieldTypeString",
+            "alias": field.get("alias") or field_name,
+        }
+    )
+    if field.get("length") and field_def.get("type") == "esriFieldTypeString":
+        field_def["length"] = int(field["length"])
+
+    try:
+        result = layer.manager.add_to_definition({"fields": [field_def]})
+    except Exception as exc:
+        raise GISError(f"Alan eklenemedi: {exc}") from exc
+
+    if not result.get("success", False):
+        error = result.get("error") or {}
+        message = error.get("message") or error.get("description") or "Bilinmeyen hata"
+        raise GISError(f"Alan eklenemedi: {message}")
+
+    return {
+        "item_id": item_id,
+        "item_title": item.title,
+        "layer_index": layer_index,
+        "layer_name": layer.properties.get("name", f"layer_{layer_index}"),
+        "field_name": field_name,
+        "field_alias": field_def.get("alias"),
+        "field_type": field_def.get("type"),
+        "field_added": True,
+    }
+
+
+def populate_layer_field_values(
+    item_id: str,
+    field_name: str,
+    populate: dict[str, Any],
+    layer_index: int = 0,
+    where: str = "1=1",
+    limit: int = 1000,
+    batch_size: int = 100,
+    gis: Optional[GIS] = None,
+) -> dict[str, Any]:
+    """Katmandaki kayıtların belirtilen alanını mevcut verilerle günceller."""
+    gis = gis or connect_gis()
+    limit = max(1, min(int(limit), 5000))
+    batch_size = max(1, min(int(batch_size), 200))
+    where_clause = (where or "1=1").strip() or "1=1"
+    mode = (populate.get("mode") or "streetview_url").strip().lower()
+
+    if mode not in POPULATE_MODES:
+        known = ", ".join(sorted(POPULATE_MODES))
+        raise GISError(f"Desteklenmeyen populate modu: {mode}. Desteklenenler: {known}")
+
+    try:
+        item = gis.content.get(item_id)
+    except Exception as exc:
+        raise GISError(f"İçerik bulunamadı: {item_id}") from exc
+
+    if not item:
+        raise GISError(f"İçerik bulunamadı: {item_id}")
+
+    layer = _get_feature_layer(item, layer_index)
+    field_map = _layer_field_map(layer)
+    actual_field = _resolve_layer_field_name(layer, field_name)
+    if not actual_field:
+        raise GISError(f"Katmanda '{field_name}' alanı bulunamadı.")
+
+    oid_field = layer.properties.get("objectIdField", "OBJECTID")
+
+    try:
+        result = layer.query(
+            where=where_clause,
+            out_fields=oid_field,
+            return_geometry=True,
+            result_record_count=limit,
+        )
+    except Exception as exc:
+        raise GISError(f"Kayıtlar okunamadı: {exc}") from exc
+
+    updates: list[dict[str, Any]] = []
+    preview: list[dict[str, Any]] = []
+
+    for feature in result.features or []:
+        attributes = dict(feature.attributes or {})
+        oid = attributes.get(oid_field) or attributes.get("OBJECTID") or attributes.get("objectid")
+        if oid is None:
+            continue
+
+        lat_lon = _geometry_to_lat_lon(feature.geometry)
+        if mode in {"streetview_url", "google_maps_url"} and not lat_lon:
+            continue
+
+        if mode in {"streetview_url", "google_maps_url"}:
+            lat, lon = lat_lon
+            value = _build_populate_value(mode, lat, lon, attributes, populate, field_map)
+        else:
+            value = _build_populate_value(mode, 0.0, 0.0, attributes, populate, field_map)
+
+        if value is None:
+            continue
+
+        updates.append({"attributes": {oid_field: oid, actual_field: value}})
+        if len(preview) < 5:
+            preview.append({oid_field: oid, actual_field: value})
+
+    if not updates:
+        raise GISError("Güncellenecek kayıt bulunamadı (geometri veya kaynak alan eksik olabilir).")
+
+    updated_count = 0
+    failed_count = 0
+
+    for start in range(0, len(updates), batch_size):
+        batch = updates[start : start + batch_size]
+        try:
+            edit_result = layer.edit_features(updates=batch)
+        except Exception as exc:
+            raise GISError(f"Kayıtlar güncellenemedi: {exc}") from exc
+
+        for entry in edit_result.get("updateResults") or []:
+            if entry.get("success"):
+                updated_count += 1
+            else:
+                failed_count += 1
+
+    return {
+        "item_id": item_id,
+        "item_title": item.title,
+        "layer_index": layer_index,
+        "layer_name": layer.properties.get("name", f"layer_{layer_index}"),
+        "field_name": actual_field,
+        "populate_mode": mode,
+        "where": where_clause,
+        "matched_count": len(updates),
+        "updated_count": updated_count,
+        "failed_count": failed_count,
+        "preview": preview,
+    }
+
+
+def update_layer_field(
+    item_id: str,
+    field: dict[str, Any],
+    populate: Optional[dict[str, Any]] = None,
+    layer_index: int = 0,
+    where: str = "1=1",
+    limit: int = 1000,
+    add_field: bool = True,
+    gis: Optional[GIS] = None,
+) -> dict[str, Any]:
+    """Katmana alan ekler ve istenirse mevcut geometri/verilerle doldurur."""
+    add_result: dict[str, Any] = {}
+    if add_field:
+        add_result = add_field_to_layer(item_id, field, layer_index=layer_index, gis=gis)
+        field_name = add_result["field_name"]
+    else:
+        field_name = sanitize_field_name(field.get("name") or "")
+
+    populate_result: Optional[dict[str, Any]] = None
+    if populate:
+        populate_result = populate_layer_field_values(
+            item_id=item_id,
+            field_name=field_name,
+            populate=populate,
+            layer_index=layer_index,
+            where=where,
+            limit=limit,
+            gis=gis,
+        )
+
+    return {
+        "item_id": item_id,
+        "item_title": add_result.get("item_title") or (populate_result or {}).get("item_title", ""),
+        "layer_index": layer_index,
+        "layer_name": add_result.get("layer_name") or (populate_result or {}).get("layer_name"),
+        "field_name": field_name,
+        "field_added": add_result.get("field_added", False),
+        "field_alias": add_result.get("field_alias") or field.get("alias"),
+        "populate_mode": (populate or {}).get("mode"),
+        "updated_count": (populate_result or {}).get("updated_count", 0),
+        "failed_count": (populate_result or {}).get("failed_count", 0),
+        "matched_count": (populate_result or {}).get("matched_count", 0),
+        "where": where,
+        "preview": (populate_result or {}).get("preview", []),
+    }
 
 
 def add_feature_layer_samples(

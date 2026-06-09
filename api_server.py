@@ -9,26 +9,28 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field, model_validator
 
 from chat_manager import (
-    SessionPhase,
     answer_question,
     confirm_schema,
     create_session,
     get_session,
+    process_excel_upload,
+    publish_session_schema,
     send_message,
 )
-from db_manager import DatabaseError, create_table_from_schema, test_connection
+from excel_manager import ExcelImportError
+from db_manager import DatabaseError
 from filter_manager import preview_min_length_filter, publish_min_length_filter
 from spatial_manager import SpatialError, execute_spatial_analysis, execute_spatial_map, list_spatial_capabilities
 from gis_manager import (
     GISError,
+    POPULATE_MODES,
     PORTAL_ITEM_TYPES,
     add_feature_layer_samples,
     get_portal_item_detail,
-    publish_feature_layer,
-    publish_from_database,
     publish_geodataframe_layer,
     query_feature_layer,
     search_portal_items,
+    update_layer_field,
 )
 from llm_manager import SchemaValidationError
 from poi_manager import (
@@ -87,6 +89,21 @@ class LayerSeedRequest(BaseModel):
     count: int = Field(default=5, ge=1, le=50)
     layer: int = Field(default=0, ge=0)
     features: Optional[list[dict]] = None
+
+
+class LayerFieldPopulateRequest(BaseModel):
+    mode: str = Field(default="streetview_url")
+    source_field: Optional[str] = None
+    value: Optional[str] = None
+
+
+class LayerFieldUpdateRequest(BaseModel):
+    field: dict
+    populate: Optional[LayerFieldPopulateRequest] = None
+    layer: int = Field(default=0, ge=0)
+    where: str = "1=1"
+    limit: int = Field(default=1000, ge=1, le=5000)
+    add_field: bool = True
 
 
 class PoiFetchRequest(BaseModel):
@@ -267,6 +284,28 @@ def portal_layer_seed(item_id: str, body: LayerSeedRequest):
             features=body.features,
             count=body.count,
             layer_index=body.layer,
+        )
+    except GISError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/portal/field-modes")
+def portal_field_modes():
+    return {"modes": POPULATE_MODES}
+
+
+@app.post("/api/portal/items/{item_id}/fields")
+def portal_layer_field_update(item_id: str, body: LayerFieldUpdateRequest):
+    populate = body.populate.model_dump() if body.populate else None
+    try:
+        return update_layer_field(
+            item_id=item_id,
+            field=body.field,
+            populate=populate,
+            layer_index=body.layer,
+            where=body.where,
+            limit=body.limit,
+            add_field=body.add_field,
         )
     except GISError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -469,40 +508,30 @@ def post_confirm(session_id: str, body: ConfirmRequest):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/sessions/{session_id}/excel")
+async def post_excel_upload(session_id: str, file: UploadFile = File(...)):
+    try:
+        data = await file.read()
+        return process_excel_upload(session_id, data, file.filename or "veri.xlsx")
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ExcelImportError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/sessions/{session_id}/publish")
 def post_publish(session_id: str, body: PublishRequest):
     try:
-        session = get_session(session_id)
+        return publish_session_schema(session_id, body.publish_mode)
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-    if session.phase != SessionPhase.PUBLISHING or not session.schema:
-        raise HTTPException(status_code=400, detail="Oturum yayınlamaya hazır değil.")
-
-    schema = session.schema
-    try:
-        if body.publish_mode == "postgis":
-            db_info = test_connection()
-            create_table_from_schema(schema)
-            service_url = publish_from_database(schema)
-            session.phase = SessionPhase.DONE
-            return {
-                "success": True,
-                "service_url": service_url,
-                "publish_mode": "postgis",
-                "postgis_version": db_info["postgis_version"],
-                "phase": session.phase.value,
-            }
-
-        service_url = publish_feature_layer(schema)
-        session.phase = SessionPhase.DONE
-        return {
-            "success": True,
-            "service_url": service_url,
-            "publish_mode": "arcgis",
-            "phase": session.phase.value,
-        }
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ExcelImportError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except DatabaseError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except GISError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except ImportError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc

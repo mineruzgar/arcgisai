@@ -11,14 +11,25 @@ from openai import OpenAI
 from config import get_arcgis_config, get_deepseek_config, get_poi_config
 from filter_manager import preview_min_length_filter, publish_min_length_filter
 from spatial_manager import SpatialError, execute_spatial_analysis, execute_spatial_map, list_spatial_capabilities
+from db_manager import (
+    DatabaseError,
+    create_table_from_schema,
+    load_geodataframe_to_table,
+    test_connection,
+)
+from excel_manager import ExcelImportError, excel_bytes_to_geodataframe, parse_excel_preview
 from gis_manager import (
     GISError,
+    POPULATE_MODES,
     add_feature_layer_samples,
     find_portal_item_by_title,
     get_portal_item_detail,
+    publish_feature_layer,
+    publish_from_database,
     publish_geodataframe_layer,
     query_feature_layer,
     search_portal_items,
+    update_layer_field,
 )
 from poi_manager import (
     CATEGORY_LABELS,
@@ -253,7 +264,37 @@ reference_steps: [{"op": "buffer", "distance_m": 100}]
 - "30m'den uzun yollar" → relation: all, target_filters: min_length
 layer_filter_preview yerine portal_spatial_analysis kullan.
 
-15. "portal_spatial_map" — Analiz sonuçlarını haritada göster (yayın/işlem yapmadan):
+15. "portal_layer_field_update" — Mevcut katmana yeni sütun ekleyip mevcut verilerle doldurmak için:
+{
+  "type": "portal_layer_field_update",
+  "message": "Katman alanı güncelleniyor",
+  "field_params": {
+    "item_title": "hunat_yollari",
+    "item_id": null,
+    "layer_index": 0,
+    "field": {
+      "name": "streetview_url",
+      "alias": "Street View",
+      "type": "esriFieldTypeString",
+      "length": 512
+    },
+    "populate": {
+      "mode": "streetview_url"
+    },
+    "where": "1=1",
+    "add_field": true,
+    "mine": true
+  }
+}
+populate.mode değerleri:
+- streetview_url: geometriden Google Street View linki üret
+- google_maps_url: geometriden Google Maps konum linki üret
+- copy_field: başka alandan kopyala (source_field gerekli)
+- constant: sabit değer (value gerekli)
+Kullanıcı "sütun aç", "alan ekle", "streetview linki bas", "google maps linki yaz" derse portal_layer_field_update kullan.
+Alan name snake_case, Türkçe karakter yok. OBJECTID alanını güncelleme.
+
+16. "portal_spatial_map" — Analiz sonuçlarını haritada göster (yayın/işlem yapmadan):
 {
   "type": "portal_spatial_map",
   "message": "Sonuçlar haritada açılıyor",
@@ -262,7 +303,7 @@ layer_filter_preview yerine portal_spatial_analysis kullan.
 Kullanıcı "haritada göster", "haritada aç", "sonuçları haritada gör" derse kullan.
 Önceki analiz varsa aynı spatial_params ile tekrar çalıştır.
 
-16. "message" — Bilgi ver veya kullanıcıyı yönlendir:
+17. "message" — Bilgi ver veya kullanıcıyı yönlendir:
 {
   "type": "message",
   "message": "Metin içeriği"
@@ -279,6 +320,7 @@ KURALLAR:
 - Uzunluk/mesafe filtresi ve önizleme istenirse portal_spatial_analysis kullan (relation: all + min_length filter)
 - Tampon, kesişim, içinde/dışında, en yakın gibi coğrafi işlemler için portal_spatial_analysis kullan
 - Her koşul/katman için ayrı intent UYDURMA; portal_spatial_analysis ile parametreleri doldur
+- Kullanıcı mevcut katmana yeni sütun ekleyip doldurmak isterse portal_layer_field_update kullan
 - Kullanıcı analiz sonuçlarını haritada görmek isterse portal_spatial_map kullan
 - Yeni katman tasarlamak istiyorsa schema_proposal / question akışını kullan
 - geometry_type: esriGeometryPoint, esriGeometryPolyline, esriGeometryPolygon
@@ -321,6 +363,10 @@ class ChatSession:
     last_poi_results: list[dict[str, Any]] = field(default_factory=list)
     pending_filter: Optional[dict[str, Any]] = None
     pending_spatial: Optional[dict[str, Any]] = None
+    pending_field_update: Optional[dict[str, Any]] = None
+    excel_bytes: Optional[bytes] = None
+    excel_filename: Optional[str] = None
+    excel_full_schema: Optional[dict[str, Any]] = None
 
 
 _sessions: dict[str, ChatSession] = {}
@@ -593,6 +639,78 @@ def _execute_portal_layer_query(
     assert item_id
     result = _run_layer_query(item_id, params)
     if llm_response.get("message") and result.get("type") == "query_results":
+        result["message"] = llm_response["message"]
+    return result
+
+
+def _run_layer_field_update(item_id: str, field_params: dict[str, Any]) -> dict[str, Any]:
+    layer_index = int(field_params.get("layer_index", 0))
+    field = field_params.get("field") or {}
+    populate = field_params.get("populate")
+    where = field_params.get("where") or "1=1"
+    limit = min(int(field_params.get("limit", 1000)), 5000)
+    add_field = bool(field_params.get("add_field", True))
+
+    if not field and not populate:
+        return {"type": "message", "message": "Eklenen alan veya doldurma kuralı belirtilmeli."}
+
+    try:
+        result = update_layer_field(
+            item_id=item_id,
+            field=field,
+            populate=populate,
+            layer_index=layer_index,
+            where=where,
+            limit=limit,
+            add_field=add_field,
+        )
+    except GISError as exc:
+        return {"type": "message", "message": str(exc)}
+
+    mode = (populate or {}).get("mode")
+    mode_label = POPULATE_MODES.get(mode, mode or "güncelleme")
+    parts = [f"{result['item_title']} katmanına '{result['field_name']}' alanı"]
+    if result.get("field_added"):
+        parts.append("eklendi")
+    elif add_field:
+        parts.append("zaten vardı")
+    if result.get("updated_count"):
+        parts.append(f"{result['updated_count']} kayıt '{mode_label}' ile güncellendi")
+    message = ", ".join(parts) + "."
+
+    return {
+        "type": "field_update_results",
+        "message": message,
+        "field_update": result,
+    }
+
+
+def _execute_portal_layer_field_update(
+    session: ChatSession,
+    llm_response: dict[str, Any],
+) -> dict[str, Any]:
+    params = llm_response.get("field_params") or {}
+    owner_only = bool(params.get("mine", params.get("owner_only", True)))
+    item_type = params.get("item_type")
+
+    item_id, early_response = _resolve_item_for_action(
+        session=session,
+        item_id=params.get("item_id"),
+        item_title=params.get("item_title"),
+        owner_only=owner_only,
+        item_type=item_type,
+        question_id="field_item_pick",
+        action_message="Birden fazla eşleşme var. Hangi katmanda alan güncellensin?",
+    )
+
+    if early_response:
+        if early_response.get("type") == "question":
+            session.pending_field_update = params
+        return early_response
+
+    assert item_id
+    result = _run_layer_field_update(item_id, params)
+    if llm_response.get("message") and result.get("type") == "field_update_results":
         result["message"] = llm_response["message"]
     return result
 
@@ -1372,6 +1490,10 @@ def send_message(session_id: str, user_text: str) -> dict[str, Any]:
         llm_response = _execute_portal_layer_seed(session, llm_response)
         response_type = llm_response.get("type", "message")
 
+    if response_type == "portal_layer_field_update":
+        llm_response = _execute_portal_layer_field_update(session, llm_response)
+        response_type = llm_response.get("type", "message")
+
     if response_type == "portal_poi_search":
         llm_response = _execute_portal_poi_search(session, llm_response)
         response_type = llm_response.get("type", "message")
@@ -1458,6 +1580,19 @@ def answer_question(session_id: str, question_id: str, selected_ids: list[str]) 
             ChatMessage(role="user", content=f"[Soru: {question_id}] Seçilen: {selected_id}")
         )
         llm_response = _run_layer_seed(selected_id, seed_params)
+        session.messages.append(
+            ChatMessage(role="assistant", content=json.dumps(llm_response, ensure_ascii=False))
+        )
+        return _format_response(session, llm_response)
+
+    if question_id == "field_item_pick" and selected_ids and session.pending_field_update:
+        selected_id = selected_ids[0]
+        field_params = session.pending_field_update
+        session.pending_field_update = None
+        session.messages.append(
+            ChatMessage(role="user", content=f"[Soru: {question_id}] Seçilen: {selected_id}")
+        )
+        llm_response = _run_layer_field_update(selected_id, field_params)
         session.messages.append(
             ChatMessage(role="assistant", content=json.dumps(llm_response, ensure_ascii=False))
         )
@@ -1590,6 +1725,132 @@ def answer_question(session_id: str, question_id: str, selected_ids: list[str]) 
     return send_message(session_id, answer_text)
 
 
+def process_excel_upload(
+    session_id: str,
+    data: bytes,
+    filename: str,
+    service_name: Optional[str] = None,
+) -> dict[str, Any]:
+    """Excel dosyasını analiz eder, şemayı oturuma yazar ve önizleme döner."""
+    session = get_session(session_id)
+
+    try:
+        preview = parse_excel_preview(data, filename, service_name=service_name)
+    except ExcelImportError as exc:
+        return {"type": "message", "message": str(exc)}
+
+    schema = preview["schema"]
+    try:
+        if schema.get("fields"):
+            validated = _validate_schema(schema)
+        else:
+            validated = {
+                "service_name": schema["service_name"],
+                "geometry_type": schema["geometry_type"],
+                "fields": [],
+            }
+    except SchemaValidationError as exc:
+        return {"type": "message", "message": str(exc)}
+
+    session.excel_bytes = data
+    session.excel_filename = filename
+    session.excel_full_schema = preview["full_schema"]
+    session.schema = validated
+    session.phase = SessionPhase.SCHEMA_REVIEW
+
+    message = (
+        f"{filename} dosyasından {preview['imported_count']} kayıt okundu "
+        f"({preview['lat_column']} / {preview['lon_column']} koordinatları). "
+        f"Katman şeması hazır; onaylayıp yayınlayabilirsiniz."
+    )
+    if preview["skipped_count"]:
+        message += f" {preview['skipped_count']} satır geçersiz koordinat nedeniyle atlandı."
+
+    return {
+        "type": "excel_preview",
+        "session_id": session.id,
+        "message": message,
+        "schema": validated,
+        "map_preview": preview.get("map_preview"),
+        "excel_preview": {
+            "filename": preview["filename"],
+            "row_count": preview["row_count"],
+            "imported_count": preview["imported_count"],
+            "skipped_count": preview["skipped_count"],
+            "lat_column": preview["lat_column"],
+            "lon_column": preview["lon_column"],
+            "columns": preview["columns"],
+            "preview_rows": preview["preview_rows"],
+        },
+        "phase": session.phase.value,
+        "confirmation": get_confirmation_options(),
+    }
+
+
+def publish_session_schema(session_id: str, publish_mode: str) -> dict[str, Any]:
+    """Oturumdaki şemayı (Excel verisi varsa birlikte) yayınlar."""
+    session = get_session(session_id)
+
+    if session.phase != SessionPhase.PUBLISHING or not session.schema:
+        raise ValueError("Oturum yayınlamaya hazır değil.")
+
+    schema = session.schema
+    has_excel = bool(session.excel_bytes and session.excel_filename)
+
+    if publish_mode == "postgis":
+        db_info = test_connection()
+        create_table_from_schema(schema)
+        if has_excel:
+            gdf = excel_bytes_to_geodataframe(
+                session.excel_bytes,
+                schema,
+                session.excel_filename,
+                full_schema=session.excel_full_schema,
+            )
+            load_geodataframe_to_table(schema, gdf)
+        service_url = publish_from_database(schema)
+        session.phase = SessionPhase.DONE
+        session.excel_bytes = None
+        session.excel_filename = None
+        session.excel_full_schema = None
+        return {
+            "success": True,
+            "service_url": service_url,
+            "publish_mode": "postgis",
+            "postgis_version": db_info["postgis_version"],
+            "phase": session.phase.value,
+            "imported_count": len(gdf) if has_excel else 0,
+        }
+
+    if has_excel:
+        gdf = excel_bytes_to_geodataframe(
+            session.excel_bytes,
+            schema,
+            session.excel_filename,
+            full_schema=session.excel_full_schema,
+        )
+        publish_result = publish_geodataframe_layer(gdf, title=schema["service_name"])
+        service_url = publish_result["service_url"]
+        imported_count = len(gdf)
+    else:
+        service_url = publish_feature_layer(schema)
+        imported_count = 0
+
+    session.phase = SessionPhase.DONE
+    session.excel_bytes = None
+    session.excel_filename = None
+    session.excel_full_schema = None
+    return {
+        "success": True,
+        "service_url": service_url,
+        "publish_mode": "arcgis",
+        "phase": session.phase.value,
+        "imported_count": imported_count,
+        "item_id": publish_result.get("item_id") if has_excel else None,
+        "item_title": publish_result.get("item_title") if has_excel else schema.get("service_name"),
+    }
+
+
 def confirm_schema(
     session_id: str,
     action: str,
@@ -1605,6 +1866,9 @@ def confirm_schema(
 
     if action == "cancel":
         session.phase = SessionPhase.DONE
+        session.excel_bytes = None
+        session.excel_filename = None
+        session.excel_full_schema = None
         return {
             "type": "cancelled",
             "message": "İşlem iptal edildi.",
@@ -1615,6 +1879,9 @@ def confirm_schema(
         note = revision_note or "Şemayı düzeltmek istiyorum."
         session.phase = SessionPhase.CHATTING
         session.schema = None
+        session.excel_bytes = None
+        session.excel_filename = None
+        session.excel_full_schema = None
         return send_message(session_id, note)
 
     if action == "approve":
