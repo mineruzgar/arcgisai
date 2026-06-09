@@ -1,0 +1,14 @@
+[
+  {
+    "id": "erciyesevler_market",
+    "label": "Erciyesevler marketler",
+    "text": "Erciyesevler mahallesindeki marketleri göster",
+    "category": "poi"
+  },
+  {
+    "id": "melikgazi_eczane",
+    "label": "Melikgazi eczaneleri",
+    "text": "Melikgazi'de eczaneleri listele",
+    "category": "poi"
+  }
+]

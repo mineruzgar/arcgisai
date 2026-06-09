@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Any, Optional
 
 import geopandas as gpd
+import pandas as pd
 from arcgis.features import FeatureLayerCollection
 from arcgis.features.geo._accessor import GeoAccessor
 from arcgis.gis import GIS
@@ -468,9 +469,13 @@ FIELD_NAME_TRANSLATION = str.maketrans("ıİüÜöÖşŞçÇğĞ", "iiuuoossccgg
 POPULATE_MODES: dict[str, str] = {
     "streetview_url": "Google Street View bağlantısı",
     "google_maps_url": "Google Maps konum bağlantısı",
+    "geometry_area_m2": "Geometri alanı (m²)",
+    "geometry_length_m": "Geometri uzunluğu (m)",
     "copy_field": "Başka alandan kopyala",
     "constant": "Sabit değer",
 }
+
+METRIC_CRS = "EPSG:32636"
 
 
 def sanitize_field_name(name: str) -> str:
@@ -491,6 +496,44 @@ def _layer_field_map(layer: Any) -> dict[str, str]:
 
 def _resolve_layer_field_name(layer: Any, field_name: str) -> Optional[str]:
     return _layer_field_map(layer).get((field_name or "").lower())
+
+
+def _geometry_metrics(geometry: Any) -> tuple[Optional[float], Optional[float]]:
+    """Geometriden alan (m²) ve uzunluk (m) hesaplar."""
+    import geopandas as gpd
+    from shapely.geometry import shape
+
+    if geometry is None:
+        return None, None
+
+    try:
+        if isinstance(geometry, dict):
+            shapely_geom = shape(geometry)
+        elif hasattr(geometry, "as_dict"):
+            shapely_geom = shape(geometry.as_dict)
+        else:
+            shapely_geom = shape(dict(geometry))
+    except Exception:
+        return None, None
+
+    if shapely_geom.is_empty:
+        return None, None
+
+    gdf = gpd.GeoDataFrame(geometry=[shapely_geom], crs="EPSG:4326")
+    metric_geom = gdf.to_crs(METRIC_CRS).geometry.iloc[0]
+    geom_type = metric_geom.geom_type
+
+    area_m2: Optional[float] = None
+    length_m: Optional[float] = None
+    if geom_type in {"Polygon", "MultiPolygon"}:
+        area_m2 = float(metric_geom.area)
+        length_m = float(metric_geom.length)
+    elif geom_type in {"LineString", "MultiLineString"}:
+        length_m = float(metric_geom.length)
+    elif geom_type == "Point":
+        length_m = 0.0
+
+    return area_m2, length_m
 
 
 def _geometry_to_lat_lon(geometry: Any) -> Optional[tuple[float, float]]:
@@ -669,6 +712,12 @@ def populate_layer_field_values(
         if mode in {"streetview_url", "google_maps_url"}:
             lat, lon = lat_lon
             value = _build_populate_value(mode, lat, lon, attributes, populate, field_map)
+        elif mode == "geometry_area_m2":
+            area_m2, _length_m = _geometry_metrics(feature.geometry)
+            value = None if area_m2 is None else str(round(area_m2, 2))
+        elif mode == "geometry_length_m":
+            _area_m2, length_m = _geometry_metrics(feature.geometry)
+            value = None if length_m is None else str(round(length_m, 2))
         else:
             value = _build_populate_value(mode, 0.0, 0.0, attributes, populate, field_map)
 
@@ -760,6 +809,155 @@ def update_layer_field(
     }
 
 
+def list_layer_mapping_fields(
+    item_id: str,
+    layer_index: int = 0,
+    gis: Optional[GIS] = None,
+) -> list[dict[str, Any]]:
+    """Katmandaki düzenlenebilir alanları eşleştirme UI'si için döner."""
+    gis = gis or connect_gis()
+    item = gis.content.get(item_id)
+    if not item:
+        raise GISError(f"İçerik bulunamadı: {item_id}")
+
+    layer = _get_feature_layer(item, layer_index)
+    return [
+        {
+            "name": field.get("name"),
+            "alias": field.get("alias") or field.get("name"),
+            "type": field.get("type", ""),
+        }
+        for field in _editable_layer_fields(layer)
+        if field.get("name")
+    ]
+
+
+def geodataframe_to_edit_features(
+    gdf: gpd.GeoDataFrame,
+    layer: Any,
+    column_mapping: Optional[dict[str, str]] = None,
+) -> list[dict[str, Any]]:
+    """GeoDataFrame satırlarını katman edit_features formatına çevirir."""
+    geometry_type = layer.properties.get("geometryType", "esriGeometryPoint")
+    field_map = _layer_field_map(layer)
+    features: list[dict[str, Any]] = []
+
+    for _, row in gdf.iterrows():
+        geom = row.geometry
+        if geom is None or geom.is_empty:
+            continue
+
+        attributes: dict[str, Any] = {}
+        for col in gdf.columns:
+            if col == "geometry":
+                continue
+            resolved: Optional[str] = None
+            if column_mapping and col in column_mapping:
+                mapped = (column_mapping.get(col) or "").strip()
+                if mapped:
+                    resolved = field_map.get(mapped.lower(), mapped)
+            if not resolved:
+                resolved = field_map.get(str(col).lower())
+            if not resolved:
+                continue
+            value = row[col]
+            if pd.isna(value):
+                attributes[resolved] = None
+            elif isinstance(value, (int, float)):
+                attributes[resolved] = value
+            else:
+                attributes[resolved] = str(value)[:255]
+
+        if geometry_type == "esriGeometryPoint":
+            geometry = {
+                "x": float(geom.x),
+                "y": float(geom.y),
+                "spatialReference": SPATIAL_REFERENCE,
+            }
+        elif geometry_type == "esriGeometryPolyline":
+            geometry = {
+                "paths": [[list(coord) for coord in geom.coords]],
+                "spatialReference": SPATIAL_REFERENCE,
+            }
+        elif geometry_type == "esriGeometryPolygon":
+            if geom.geom_type == "Polygon":
+                rings = [[list(coord) for coord in geom.exterior.coords]]
+            else:
+                rings = [[list(coord) for coord in geom.geoms[0].exterior.coords]]
+            geometry = {"rings": rings, "spatialReference": SPATIAL_REFERENCE}
+        else:
+            continue
+
+        features.append({"attributes": attributes, "geometry": geometry})
+
+    return features
+
+
+def append_geodataframe_to_layer(
+    item_id: str,
+    gdf: gpd.GeoDataFrame,
+    layer_index: int = 0,
+    *,
+    column_mapping: Optional[dict[str, str]] = None,
+    batch_size: int = 200,
+    gis: Optional[GIS] = None,
+) -> dict[str, Any]:
+    """GeoDataFrame kayıtlarını mevcut portal katmanına ekler."""
+    gis = gis or connect_gis()
+    if gdf.empty:
+        raise GISError("Eklenecek veri boş.")
+
+    try:
+        item = gis.content.get(item_id)
+    except Exception as exc:
+        raise GISError(f"İçerik bulunamadı: {item_id}") from exc
+
+    if not item:
+        raise GISError(f"İçerik bulunamadı: {item_id}")
+
+    layer = _get_feature_layer(item, layer_index)
+    features = geodataframe_to_edit_features(gdf, layer, column_mapping=column_mapping)
+    if not features:
+        raise GISError(
+            "Katman alanlarıyla eşleşen kayıt bulunamadı. Alan eşleştirmesini kontrol edin."
+        )
+
+    batch_size = max(1, min(batch_size, 500))
+    object_ids: list[int] = []
+    failed: list[dict[str, Any]] = []
+
+    for offset in range(0, len(features), batch_size):
+        batch = features[offset : offset + batch_size]
+        try:
+            result = layer.edit_features(adds=batch)
+        except Exception as exc:
+            raise GISError(f"Veri eklenemedi: {exc}") from exc
+
+        for entry in result.get("addResults") or []:
+            if entry.get("success"):
+                object_ids.append(entry["objectId"])
+            else:
+                failed.append(entry)
+
+    if not object_ids and failed:
+        error = failed[0].get("error") or {}
+        message = error.get("description") or error.get("message") or "Bilinmeyen hata"
+        raise GISError(f"Veri eklenemedi: {message}")
+
+    total_count = layer.query(where="1=1", return_count_only=True)
+    return {
+        "item_id": item_id,
+        "item_title": item.title,
+        "layer_index": layer_index,
+        "layer_name": layer.properties.get("name", f"layer_{layer_index}"),
+        "added_count": len(object_ids),
+        "failed_count": len(failed),
+        "object_ids": object_ids[:20],
+        "total_count": total_count,
+        "preview": [feature.get("attributes", {}) for feature in features[:5]],
+    }
+
+
 def add_feature_layer_samples(
     item_id: str,
     features: Optional[list[dict[str, Any]]] = None,
@@ -807,6 +1005,77 @@ def add_feature_layer_samples(
         "object_ids": object_ids,
         "total_count": total_count,
         "samples_preview": [feature.get("attributes", {}) for feature in seed_features[:5]],
+    }
+
+
+def delete_portal_item(item_id: str, *, gis: Optional[GIS] = None) -> dict[str, Any]:
+    """Portal içeriğini siler (yalnızca sahip olduğunuz içerikler)."""
+    gis = gis or connect_gis()
+    portal_url = gis.url or get_arcgis_config().portal_url
+
+    try:
+        item = gis.content.get(item_id)
+    except Exception as exc:
+        raise GISError(f"İçerik bulunamadı: {item_id}") from exc
+
+    if not item:
+        raise GISError(f"İçerik bulunamadı: {item_id}")
+
+    title = item.title
+    item_type = item.type
+    try:
+        deleted = item.delete(permanent=False)
+    except Exception as exc:
+        raise GISError(f"İçerik silinemedi: {exc}") from exc
+
+    if deleted is False:
+        raise GISError(f"'{title}' silinemedi. Yetki veya bağımlılık kontrol edin.")
+
+    return {
+        "item_id": item_id,
+        "item_title": title,
+        "item_type": item_type,
+        "deleted": True,
+        "portal_url": portal_url,
+    }
+
+
+def rename_portal_item(
+    item_id: str,
+    new_title: str,
+    *,
+    gis: Optional[GIS] = None,
+) -> dict[str, Any]:
+    """Portal içeriğinin başlığını günceller."""
+    gis = gis or connect_gis()
+    cleaned = (new_title or "").strip()
+    if not cleaned:
+        raise GISError("Yeni başlık boş olamaz.")
+    if len(cleaned) > 128:
+        raise GISError("Yeni başlık en fazla 128 karakter olabilir.")
+
+    try:
+        item = gis.content.get(item_id)
+    except Exception as exc:
+        raise GISError(f"İçerik bulunamadı: {item_id}") from exc
+
+    if not item:
+        raise GISError(f"İçerik bulunamadı: {item_id}")
+
+    old_title = item.title
+    try:
+        updated = item.update(item_properties={"title": cleaned})
+    except Exception as exc:
+        raise GISError(f"Başlık güncellenemedi: {exc}") from exc
+
+    if updated is False:
+        raise GISError(f"'{old_title}' yeniden adlandırılamadı.")
+
+    return {
+        "item_id": item_id,
+        "old_title": old_title,
+        "new_title": cleaned,
+        "item_type": item.type,
     }
 
 

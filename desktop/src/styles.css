@@ -569,6 +569,42 @@ body.is-processing .hud-radar {
   display: none;
 }
 
+.field-mapping-select,
+.field-mapping-input {
+  width: 100%;
+  max-width: 220px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--panel-bg, rgba(0, 0, 0, 0.35));
+  color: inherit;
+  font-size: 12px;
+}
+
+.field-mapping-table td {
+  vertical-align: middle;
+}
+
+.coord-mapping-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin: 12px 0;
+}
+
+.coord-mapping-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+@media (max-width: 720px) {
+  .coord-mapping-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .input-prefix {
   display: flex;
   align-items: center;

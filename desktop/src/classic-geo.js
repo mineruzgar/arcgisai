@@ -5,7 +5,9 @@
   const ctx = canvas.getContext("2d");
   let raf = null;
   let nodes = [];
+  let pulses = [];
   let t = 0;
+  const sweepOrigin = { x: 0.82, y: 0.22 };
 
   function isActive() {
     return (
@@ -62,6 +64,67 @@
     }
   }
 
+  function maybeSpawnPulse() {
+    if (t % 180 !== 0 || pulses.length > 4) return;
+    pulses.push({
+      x: canvas.width * (0.18 + Math.random() * 0.64),
+      y: canvas.height * (0.2 + Math.random() * 0.55),
+      r: 8,
+      maxR: 90 + Math.random() * 70,
+      alpha: 0.42,
+    });
+  }
+
+  function drawAnalysisPulses() {
+    pulses = pulses.filter((pulse) => {
+      pulse.r += 1.1;
+      pulse.alpha *= 0.985;
+      if (pulse.r >= pulse.maxR || pulse.alpha < 0.03) return false;
+      ctx.beginPath();
+      ctx.arc(pulse.x, pulse.y, pulse.r, 0, Math.PI * 2);
+      ctx.strokeStyle = brandColor(pulse.alpha);
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([5, 9]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      return true;
+    });
+  }
+
+  function drawRadarSweep() {
+    const ox = canvas.width * sweepOrigin.x;
+    const oy = canvas.height * sweepOrigin.y;
+    const radius = Math.min(canvas.width, canvas.height) * 0.22;
+    const angle = (t * 0.018) % (Math.PI * 2);
+
+    ctx.save();
+    ctx.translate(ox, oy);
+    ctx.rotate(angle);
+    const gradient = ctx.createLinearGradient(0, 0, radius, 0);
+    gradient.addColorStop(0, brandColor(0));
+    gradient.addColorStop(0.55, brandColor(0.14));
+    gradient.addColorStop(1, brandColor(0.32));
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.arc(0, 0, radius, -0.35, 0.35);
+    ctx.closePath();
+    ctx.fillStyle = gradient;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(radius, 0);
+    ctx.strokeStyle = brandColor(0.35);
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.beginPath();
+    ctx.arc(ox, oy, radius * 0.55, 0, Math.PI * 2);
+    ctx.strokeStyle = brandColor(0.1);
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+
   function drawNodes() {
     const linkDist = 140;
     for (let i = 0; i < nodes.length; i += 1) {
@@ -111,6 +174,9 @@
     t += 1;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     drawGrid();
+    drawRadarSweep();
+    maybeSpawnPulse();
+    drawAnalysisPulses();
     drawNodes();
     raf = requestAnimationFrame(tick);
   }

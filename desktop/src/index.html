@@ -61,6 +61,13 @@
     <div class="geo-pin geo-pin-1"></div>
     <div class="geo-pin geo-pin-2"></div>
     <div class="geo-pin geo-pin-3"></div>
+    <div class="geo-radar" aria-hidden="true">
+      <span class="geo-radar-sweep"></span>
+      <span class="geo-radar-ring geo-radar-ring-1"></span>
+      <span class="geo-radar-ring geo-radar-ring-2"></span>
+    </div>
+    <div class="geo-buffer geo-buffer-1" aria-hidden="true"></div>
+    <div class="geo-buffer geo-buffer-2" aria-hidden="true"></div>
   </div>
 
   <div class="app">
@@ -151,11 +158,11 @@
             type="file"
             id="excelFileInput"
             class="excel-file-input"
-            accept=".xlsx,.xlsm,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+            accept=".xlsx,.xlsm,.xls,.csv,.txt,.geojson,.json,.zip,.shp,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,application/geo+json,application/zip"
             hidden
           />
-          <button type="button" id="excelUploadBtn" class="btn btn-secondary btn-excel" title="Excel dosyasından katman oluştur">
-            <span class="btn-text">EXCEL</span>
+          <button type="button" id="excelUploadBtn" class="btn btn-secondary btn-excel" title="Excel veya CSV dosyasından katman oluştur">
+            <span class="btn-text">VERİ</span>
           </button>
           <button id="sendBtn" class="btn btn-primary">
             <span class="btn-glow"></span>

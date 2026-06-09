@@ -1,6 +1,7 @@
 """Çok turlu sohbet ve çoktan seçmeli onay mekanizması."""
 
 import json
+import re
 import uuid
 from dataclasses import dataclass, field
 from enum import Enum
@@ -17,33 +18,67 @@ from db_manager import (
     load_geodataframe_to_table,
     test_connection,
 )
-from excel_manager import ExcelImportError, excel_bytes_to_geodataframe, parse_excel_preview
+from excel_manager import (
+    ExcelImportError,
+    build_column_mapping_payload,
+    build_coordinate_mapping_payload,
+    build_field_mapping_review,
+    detect_coordinate_columns,
+    excel_bytes_to_geodataframe,
+    is_geospatial_filename,
+    parse_excel_preview,
+    parse_geospatial_preview,
+    read_tabular_bytes,
+)
+from mahalle_manager import build_mahalle_map_preview
+from commands_manager import find_saved_command, list_saved_commands, parse_saved_commands_intent
+from session_store import (
+    list_saved_sessions,
+    parse_session_store_intent,
+    restore_latest_session,
+    restore_session_from_disk,
+    save_session_to_disk,
+    session_resume_payload,
+)
 from gis_manager import (
     GISError,
     POPULATE_MODES,
     add_feature_layer_samples,
+    delete_portal_item,
     find_portal_item_by_title,
     get_portal_item_detail,
     publish_feature_layer,
     publish_from_database,
+    append_geodataframe_to_layer,
+    list_layer_mapping_fields,
     publish_geodataframe_layer,
     query_feature_layer,
+    rename_portal_item,
     search_portal_items,
     update_layer_field,
 )
 from poi_manager import (
     CATEGORY_LABELS,
+    POI_CATEGORY_FILTERS,
     POIError,
     build_map_point_preview,
     build_poi_highlight_preview,
     buildings_to_geodataframe,
     fetch_osm_buildings,
     fetch_osm_roads,
+    build_nearest_poi_map_preview,
+    fetch_nearest_pois,
     fetch_pois,
+    fetch_pois_within_mahalle,
+    looks_like_question_answer,
+    parse_mahalle_poi_intent,
+    parse_nearest_poi_intent,
     normalize_osm_dataset,
     find_poi_by_name,
+    match_known_place,
     parse_category_from_text,
     parse_map_point_intent,
+    parse_place_nav_intent,
     parse_poi_intent,
     parse_poi_lookup_intent,
     pois_cache_from_records,
@@ -53,11 +88,28 @@ from poi_manager import (
     sanitize_service_name,
     suggest_poi_names,
 )
+from gis_ops_manager import (
+    GisOpsError,
+    build_map_preview_from_gdf,
+    export_layer_geojson,
+    get_field_breakdown,
+    get_layer_operational_summary,
+    parse_gis_ops_intent,
+    run_data_quality_check,
+)
 from llm_manager import SchemaValidationError, _validate_schema
 
-CHAT_SYSTEM_PROMPT = """Sen bir CBS (Coğrafi Bilgi Sistemleri) asistanısın.
+CHAT_SYSTEM_PROMPT = """Sen deneyimli bir GIS UZMANI ve GIS OPERATÖRÜ asistanısın.
+ArcGIS Enterprise portalında uzman gibi analiz yapar, operatör gibi günlük işleri yürütürsün.
+
+GIS UZMANI olarak: veri kalitesi (QC), şema/metadata, mekansal analiz, koordinat yorumlama,
+katman tasarımı ve yayın stratejisi önerirsin.
+
+GIS OPERATÖRÜ olarak: katman arar, sorgular, kayıt sayar, filtreler, alan günceller,
+veri içe aktarır, haritada gösterir, dışa aktarır ve raporlar.
+
 Kullanıcıyla doğal dilde konuşarak ArcGIS Feature Layer şeması tasarlayabilir
-veya portal içeriğini (katman, harita, uygulama) arayabilirsin.
+veya portal içeriğini (katman, harita, uygulama) yönetebilirsin.
 
 Yanıtın YALNIZCA geçerli bir JSON nesnesi olmalıdır.
 
@@ -170,6 +222,7 @@ objectid alanını features içine EKLEME.
 }
 source belirtilmezse POI_DEFAULT_SOURCE kullanılır (genelde osm).
 Kullanıcı eczane/büfe/market/kafe/restoran sorarsa, "getir", "bul", "listele", "göster", "kaç tane" derse portal_poi_search kullan.
+"X'e en yakın Y" (ör. "Cıncıklı Camii'ye en yakın kafe") doğrudan işlenir; portal_poi_search kullanma.
 portal_layer_query KULLANMA — o katmandaki mevcut kayıtları filtreler, dış kaynak değil.
 Desteklenen kategoriler: eczane, büfe, kafe, market, restoran
 
@@ -256,8 +309,11 @@ relation değerleri:
 - all: yalnızca target_filters (ör. min_length)
 target_filters: [{"op": "min_length", "distance_m": 30}]
 reference_steps: [{"op": "buffer", "distance_m": 100}]
+Mahalle sınırı için reference: {"type": "mahalle", "mahalle": "Hunat"}
 Örnekler:
 - "100m tampon at ve kesişen yolları getir" → buffer 100 + intersects
+- "Hunat mahallesi içindeki kayıtlar" → reference type mahalle + within
+- "Erciyesevler mahallesine 500m tampon" → mahalle + buffer 500
 - "içinde kalan parseller" → within
 - "dışında kalan" → disjoint
 - "en yakın 5 yol" → nearest, nearest_count: 5
@@ -289,9 +345,12 @@ layer_filter_preview yerine portal_spatial_analysis kullan.
 populate.mode değerleri:
 - streetview_url: geometriden Google Street View linki üret
 - google_maps_url: geometriden Google Maps konum linki üret
+- geometry_area_m2: poligon alanını m² olarak hesapla
+- geometry_length_m: çizgi uzunluğunu metre olarak hesapla
 - copy_field: başka alandan kopyala (source_field gerekli)
 - constant: sabit değer (value gerekli)
 Kullanıcı "sütun aç", "alan ekle", "streetview linki bas", "google maps linki yaz" derse portal_layer_field_update kullan.
+Mahalle + POI için "Hunat mahallesindeki eczaneler" → portal_poi_search (place: Hunat Mahallesi, Melikgazi).
 Alan name snake_case, Türkçe karakter yok. OBJECTID alanını güncelleme.
 
 16. "portal_spatial_map" — Analiz sonuçlarını haritada göster (yayın/işlem yapmadan):
@@ -302,11 +361,56 @@ Alan name snake_case, Türkçe karakter yok. OBJECTID alanını güncelleme.
 }
 Kullanıcı "haritada göster", "haritada aç", "sonuçları haritada gör" derse kullan.
 Önceki analiz varsa aynı spatial_params ile tekrar çalıştır.
+Katman değil, tek bir müze/bina/adres için "yaklaş", "git", "zoom", "nerede" istekleri
+doğrudan işlenir (geocode + harita odaklanma). Örnek: "Atatürk Evi Müzesi'ne yaklaş".
 
 17. "message" — Bilgi ver veya kullanıcıyı yönlendir:
 {
   "type": "message",
   "message": "Metin içeriği"
+}
+
+18. "portal_layer_summary" — Katman operasyonel özeti (kayıt sayısı, alanlar, extent):
+{
+  "type": "portal_layer_summary",
+  "message": "Katman özeti hazırlanıyor",
+  "ops_params": {"item_title": "hunat_noktalar", "item_id": null, "layer_index": 0, "mine": true}
+}
+
+19. "portal_data_quality" — Veri kalitesi / QC kontrolü (dublikat, boş geometri, sınır dışı):
+{
+  "type": "portal_data_quality",
+  "message": "Veri kalitesi analizi yapılıyor",
+  "ops_params": {"item_title": "hunat_noktalar", "item_id": null, "mine": true}
+}
+Kullanıcı "veri kalitesi", "QC", "kalite kontrol", "dublikat var mı" derse kullan.
+
+20. "portal_field_breakdown" — Alan değer dağılımı / frekans raporu:
+{
+  "type": "portal_field_breakdown",
+  "message": "Alan dağılımı hesaplanıyor",
+  "ops_params": {"item_title": "...", "field": "yol_tipi", "mine": true}
+}
+
+21. "portal_layer_delete" — Portal katmanını / içeriğini sil:
+{
+  "type": "portal_layer_delete",
+  "message": "Katman silme onayı isteniyor",
+  "admin_params": {"item_title": "test_katman", "item_id": null, "mine": true}
+}
+
+22. "portal_layer_rename" — Katman başlığını değiştir:
+{
+  "type": "portal_layer_rename",
+  "message": "Katman yeniden adlandırılıyor",
+  "admin_params": {"item_title": "eski_ad", "new_title": "yeni_ad", "mine": true}
+}
+
+23. "portal_layer_export" — Katmanı GeoJSON olarak dışa aktar ve haritada göster:
+{
+  "type": "portal_layer_export",
+  "message": "Katman dışa aktarılıyor",
+  "ops_params": {"item_title": "...", "mine": true}
 }
 
 KURALLAR:
@@ -322,6 +426,9 @@ KURALLAR:
 - Her koşul/katman için ayrı intent UYDURMA; portal_spatial_analysis ile parametreleri doldur
 - Kullanıcı mevcut katmana yeni sütun ekleyip doldurmak isterse portal_layer_field_update kullan
 - Kullanıcı analiz sonuçlarını haritada görmek isterse portal_spatial_map kullan
+- Katman özeti/metadata için portal_layer_summary; veri kalitesi için portal_data_quality kullan
+- Alan frekansı / benzersiz değerler için portal_field_breakdown kullan
+- Dışa aktarma / GeoJSON için portal_layer_export kullan
 - Yeni katman tasarlamak istiyorsa schema_proposal / question akışını kullan
 - geometry_type: esriGeometryPoint, esriGeometryPolyline, esriGeometryPolygon
 - field types: esriFieldTypeString, esriFieldTypeInteger, esriFieldTypeDouble, esriFieldTypeDate
@@ -367,6 +474,20 @@ class ChatSession:
     excel_bytes: Optional[bytes] = None
     excel_filename: Optional[str] = None
     excel_full_schema: Optional[dict[str, Any]] = None
+    pending_append: bool = False
+    append_target_item_id: Optional[str] = None
+    append_layer_index: int = 0
+    pending_coord_mapping: bool = False
+    pending_column_mapping: bool = False
+    import_lat_column: Optional[str] = None
+    import_lon_column: Optional[str] = None
+    import_source_epsg: Optional[int] = None
+    pending_gis_ops: Optional[dict[str, Any]] = None
+    pending_delete: Optional[dict[str, Any]] = None
+    pending_rename: Optional[dict[str, Any]] = None
+    last_excel_preview: Optional[dict[str, Any]] = None
+    last_layer_item_id: Optional[str] = None
+    last_layer_item_title: Optional[str] = None
 
 
 _sessions: dict[str, ChatSession] = {}
@@ -610,7 +731,587 @@ def _run_layer_query(
         "type": "query_results",
         "message": message,
         "query": result,
+        "map_hint": (
+            "Kayıtları haritada görmek için 'haritada göster' yazın "
+            "veya tablodaki HARİTADA GÖSTER butonunu kullanın."
+        ),
     }
+
+
+def _remember_layer_context(session: ChatSession, item_id: str, item_title: str) -> None:
+    session.last_layer_item_id = item_id
+    session.last_layer_item_title = item_title
+
+
+def _extract_layer_title_hint(text: str) -> Optional[str]:
+    """Mesajdan katman adı ipucu çıkarır."""
+    cleaned = text.strip()
+    noise = (
+        "veri kalitesi",
+        "kalite kontrol",
+        "quality check",
+        "katman ozeti",
+        "katman özeti",
+        "disa aktar",
+        "dışa aktar",
+        "export",
+        "geojson",
+        "kac kayit",
+        "kaç kayıt",
+        "benzersiz",
+        "dagilim",
+        "dağılım",
+        "kontrol et",
+        "analiz et",
+        "yap",
+        "haritada goster",
+        "haritada göster",
+        "haritada ac",
+        "haritada aç",
+        "sonuclari haritada",
+        "sonuçları haritada",
+        "katmani haritada",
+        "katmanı haritada",
+        "kayitlari haritada",
+        "kayıtları haritada",
+    )
+    norm = cleaned.lower()
+    for phrase in noise:
+        norm = norm.replace(phrase, " ")
+    norm = re.sub(r"\s+", " ", norm).strip(" .?,!")
+    if 2 <= len(norm) <= 80:
+        return norm
+    return None
+
+
+def _execute_portal_gis_ops(
+    session: ChatSession,
+    llm_response: dict[str, Any],
+    *,
+    question_id: str,
+    action_message: str,
+) -> dict[str, Any]:
+    """Ortak GIS operasyon katman çözümleme."""
+    params = llm_response.get("ops_params") or {}
+    owner_only = bool(params.get("mine", params.get("owner_only", True)))
+
+    item_id, early = _resolve_item_for_action(
+        session=session,
+        item_id=params.get("item_id") or session.last_layer_item_id,
+        item_title=params.get("item_title") or session.last_layer_item_title,
+        owner_only=owner_only,
+        item_type=params.get("item_type") or "Feature Layer",
+        question_id=question_id,
+        action_message=action_message,
+    )
+    if early:
+        if early.get("type") == "question":
+            session.pending_gis_ops = {**llm_response, "ops_params": params}
+        return early
+
+    assert item_id
+    title = params.get("item_title") or ""
+    if not title:
+        try:
+            title = get_portal_item_detail(item_id).get("title", "")
+        except GISError:
+            title = ""
+    _remember_layer_context(session, item_id, title)
+    return {"item_id": item_id, "params": params}
+
+
+def _run_data_quality(item_id: str, params: dict[str, Any]) -> dict[str, Any]:
+    try:
+        quality = run_data_quality_check(item_id, int(params.get("layer_index", 0)))
+    except (GisOpsError, GISError) as exc:
+        return {"type": "message", "message": str(exc)}
+
+    score = quality["quality_score"]
+    checks = quality["checks"]
+    message = (
+        f"{quality['item_title']} — kalite skoru: {score}/100. "
+        f"Analiz: {quality['analyzed_count']} kayıt. "
+        f"Dublikat: {checks['duplicate_coordinates']}, "
+        f"boş geometri: {checks['null_geometry']}, "
+        f"Türkiye dışı: {checks['outside_turkey']}."
+    )
+    return {
+        "type": "data_quality_results",
+        "message": message,
+        "quality": quality,
+    }
+
+
+def _run_layer_summary(item_id: str, params: dict[str, Any]) -> dict[str, Any]:
+    try:
+        summary = get_layer_operational_summary(item_id, int(params.get("layer_index", 0)))
+    except (GisOpsError, GISError) as exc:
+        return {"type": "message", "message": str(exc)}
+
+    extent = summary.get("extent")
+    extent_text = ""
+    if extent:
+        extent_text = (
+            f" Extent: {extent.get('xmin')}, {extent.get('ymin')} — "
+            f"{extent.get('xmax')}, {extent.get('ymax')}."
+        )
+    message = (
+        f"{summary['item_title']} / {summary['layer_name']}: "
+        f"{summary['total_count']} kayıt, {summary['field_count']} alan, "
+        f"geometri {summary['geometry_type']}.{extent_text}"
+    )
+    return {
+        "type": "layer_summary_results",
+        "message": message,
+        "summary": summary,
+    }
+
+
+def _run_field_breakdown(item_id: str, params: dict[str, Any]) -> dict[str, Any]:
+    field = params.get("field")
+    if not field:
+        return {"type": "message", "message": "Hangi alan için dağılım istendiğini belirtin."}
+    try:
+        breakdown = get_field_breakdown(item_id, field, int(params.get("layer_index", 0)))
+    except (GisOpsError, GISError) as exc:
+        return {"type": "message", "message": str(exc)}
+
+    top = breakdown["breakdown"][:3]
+    top_text = ", ".join(f"{row['value']} ({row['count']})" for row in top) if top else "—"
+    message = (
+        f"{breakdown['item_title']} — {breakdown['field']} alanında "
+        f"{breakdown['unique_count']} benzersiz değer. En sık: {top_text}."
+    )
+    return {
+        "type": "field_breakdown_results",
+        "message": message,
+        "breakdown": breakdown,
+    }
+
+
+def build_publish_summary(session: ChatSession) -> dict[str, Any]:
+    """Yayın öncesi özet kartı verisi."""
+    schema = session.schema or {}
+    fields = schema.get("fields") or []
+    preview = session.last_excel_preview or {}
+
+    sample_rows: list[dict[str, Any]] = []
+    for row in (preview.get("preview_rows") or [])[:3]:
+        cleaned = {key: value for key, value in row.items() if not str(key).startswith("_")}
+        if cleaned:
+            sample_rows.append(cleaned)
+
+    return {
+        "service_name": schema.get("service_name"),
+        "geometry_type": schema.get("geometry_type") or preview.get("geometry_type"),
+        "field_count": len(fields),
+        "fields": [
+            {"name": field["name"], "alias": field.get("alias"), "type": field.get("type")}
+            for field in fields[:15]
+        ],
+        "imported_count": preview.get("imported_count", 0),
+        "row_count": preview.get("row_count", 0),
+        "skipped_count": preview.get("skipped_count", 0),
+        "filename": preview.get("filename") or session.excel_filename,
+        "import_type": preview.get("import_type", "schema"),
+        "coord_mode_label": preview.get("coord_mode_label"),
+        "sample_rows": sample_rows,
+    }
+
+
+def _run_layer_delete_request(item_id: str, item_title: str, session: ChatSession) -> dict[str, Any]:
+    session.pending_delete = {"item_id": item_id, "item_title": item_title}
+    return {
+        "type": "question",
+        "message": f"'{item_title}' portal içeriği silinsin mi? Bu işlem geri alınamaz.",
+        "question": {
+            "id": "delete_item_confirm",
+            "text": "Silme onayı",
+            "options": [
+                {"id": "confirm_delete", "label": f"Evet, '{item_title}' sil"},
+                {"id": "cancel_delete", "label": "Hayır, iptal et"},
+            ],
+            "allow_multiple": False,
+        },
+    }
+
+
+def _run_layer_delete(item_id: str) -> dict[str, Any]:
+    try:
+        result = delete_portal_item(item_id)
+    except GISError as exc:
+        return {"type": "message", "message": str(exc)}
+
+    return {
+        "type": "layer_delete_results",
+        "message": f"'{result['item_title']}' silindi.",
+        "delete": result,
+    }
+
+
+def _run_layer_rename(item_id: str, new_title: str, session: ChatSession) -> dict[str, Any]:
+    cleaned = sanitize_service_name(new_title)
+    if not cleaned:
+        session.pending_rename = {"item_id": item_id}
+        return {"type": "message", "message": "Yeni katman adını yazın (ör. hunat_noktalar_v2)."}
+
+    try:
+        result = rename_portal_item(item_id, cleaned)
+    except GISError as exc:
+        return {"type": "message", "message": str(exc)}
+
+    session.pending_rename = None
+    _remember_layer_context(session, item_id, result["new_title"])
+    return {
+        "type": "layer_rename_results",
+        "message": f"Katman '{result['old_title']}' → '{result['new_title']}' olarak güncellendi.",
+        "rename": result,
+    }
+
+
+def _run_layer_export(item_id: str, params: dict[str, Any]) -> dict[str, Any]:
+    where = (params.get("where") or "1=1").strip() or "1=1"
+    try:
+        exported = export_layer_geojson(
+            item_id,
+            int(params.get("layer_index", 0)),
+            where=where,
+        )
+    except (GisOpsError, GISError) as exc:
+        return {"type": "message", "message": str(exc)}
+
+    where_note = f" (WHERE: {where})" if where not in ("", "1=1") else ""
+    message = (
+        f"{exported['item_title']}: {exported['exported_count']} kayıt GeoJSON olarak hazır"
+        f"{' (kısaltıldı)' if exported['truncated'] else ''}{where_note}."
+    )
+    return {
+        "type": "layer_export_results",
+        "message": message,
+        "export": exported,
+        "map_preview": exported.get("map_preview"),
+    }
+
+
+def _execute_portal_data_quality(session: ChatSession, llm_response: dict[str, Any]) -> dict[str, Any]:
+    resolved = _execute_portal_gis_ops(
+        session,
+        llm_response,
+        question_id="gis_ops_item_pick",
+        action_message="Veri kalitesi hangi katman için çalıştırılsın?",
+    )
+    if "item_id" not in resolved:
+        return resolved
+    result = _run_data_quality(resolved["item_id"], resolved["params"])
+    if llm_response.get("message") and result.get("type") == "data_quality_results":
+        result["message"] = llm_response["message"] + " " + result["message"]
+    return result
+
+
+def _execute_portal_layer_summary(session: ChatSession, llm_response: dict[str, Any]) -> dict[str, Any]:
+    resolved = _execute_portal_gis_ops(
+        session,
+        llm_response,
+        question_id="gis_ops_item_pick",
+        action_message="Özet hangi katman için hazırlansın?",
+    )
+    if "item_id" not in resolved:
+        return resolved
+    return _run_layer_summary(resolved["item_id"], resolved["params"])
+
+
+def _execute_portal_field_breakdown(session: ChatSession, llm_response: dict[str, Any]) -> dict[str, Any]:
+    resolved = _execute_portal_gis_ops(
+        session,
+        llm_response,
+        question_id="gis_ops_item_pick",
+        action_message="Alan dağılımı hangi katman için hesaplansın?",
+    )
+    if "item_id" not in resolved:
+        return resolved
+    return _run_field_breakdown(resolved["item_id"], resolved["params"])
+
+
+def _execute_portal_layer_export(session: ChatSession, llm_response: dict[str, Any]) -> dict[str, Any]:
+    resolved = _execute_portal_gis_ops(
+        session,
+        llm_response,
+        question_id="gis_ops_item_pick",
+        action_message="Hangi katman dışa aktarılsın?",
+    )
+    if "item_id" not in resolved:
+        return resolved
+    return _run_layer_export(resolved["item_id"], resolved["params"])
+
+
+def _execute_portal_admin_action(
+    session: ChatSession,
+    llm_response: dict[str, Any],
+    *,
+    op: str,
+    action_message: str,
+) -> dict[str, Any]:
+    params = llm_response.get("admin_params") or llm_response.get("ops_params") or {}
+    owner_only = bool(params.get("mine", params.get("owner_only", True)))
+
+    item_id, early = _resolve_item_for_action(
+        session=session,
+        item_id=params.get("item_id") or session.last_layer_item_id,
+        item_title=params.get("item_title") or session.last_layer_item_title,
+        owner_only=owner_only,
+        item_type=params.get("item_type") or "Feature Layer",
+        question_id="gis_ops_item_pick",
+        action_message=action_message,
+    )
+    if early:
+        if early.get("type") == "question":
+            session.pending_gis_ops = {**llm_response, "admin_op": op, "admin_params": params}
+        return early
+
+    assert item_id
+    title = params.get("item_title") or ""
+    try:
+        title = title or get_portal_item_detail(item_id).get("title", "")
+    except GISError:
+        pass
+    _remember_layer_context(session, item_id, title)
+
+    if op == "delete":
+        return _run_layer_delete_request(item_id, title, session)
+    new_title = params.get("new_title")
+    if not new_title:
+        session.pending_rename = {"item_id": item_id}
+        return {"type": "message", "message": "Yeni katman adını yazın."}
+    return _run_layer_rename(item_id, new_title, session)
+
+
+def _execute_portal_layer_delete(session: ChatSession, llm_response: dict[str, Any]) -> dict[str, Any]:
+    return _execute_portal_admin_action(
+        session,
+        llm_response,
+        op="delete",
+        action_message="Hangi katman silinsin?",
+    )
+
+
+def _execute_portal_layer_rename(session: ChatSession, llm_response: dict[str, Any]) -> dict[str, Any]:
+    return _execute_portal_admin_action(
+        session,
+        llm_response,
+        op="rename",
+        action_message="Hangi katman yeniden adlandırılsın?",
+    )
+
+
+def _try_direct_layer_map(session: ChatSession, user_text: str) -> Optional[dict[str, Any]]:
+    """Son katman veya adı geçen katmanı haritada gösterir."""
+    norm = (
+        user_text.lower()
+        .replace("ı", "i")
+        .replace("ğ", "g")
+        .replace("ü", "u")
+        .replace("ö", "o")
+        .replace("ş", "s")
+        .replace("ç", "c")
+    )
+    map_phrases = (
+        "haritada goster",
+        "haritada ac",
+        "sonuclari haritada",
+        "sonuçları haritada",
+        "katmani haritada",
+        "katmanı haritada",
+        "kayitlari haritada",
+        "kayıtları haritada",
+    )
+    if not any(phrase in norm for phrase in map_phrases):
+        return None
+
+    pin_words = ("nokta", "merkez", "pin", "isaretle", "işaretle")
+    title_hint = _extract_layer_title_hint(user_text)
+    has_layer_context = bool(session.last_layer_item_id or title_hint)
+    if any(word in norm for word in pin_words) and not has_layer_context:
+        return None
+
+    item_id, early = _resolve_item_for_action(
+        session=session,
+        item_id=session.last_layer_item_id,
+        item_title=title_hint or session.last_layer_item_title,
+        owner_only=True,
+        item_type="Feature Layer",
+        question_id="gis_ops_item_pick",
+        action_message="Hangi katman haritada açılsın?",
+    )
+    if early:
+        session.pending_gis_ops = {"intent": {"op": "export"}, "params": {}}
+        return early
+
+    assert item_id
+    result = _run_layer_export(item_id, {"layer_index": 0})
+    if result.get("type") == "layer_export_results":
+        _remember_layer_context(
+            session,
+            item_id,
+            (result.get("export") or {}).get("item_title") or session.last_layer_item_title or "",
+        )
+    return result
+
+
+def _try_direct_gis_ops(session: ChatSession, user_text: str) -> Optional[dict[str, Any]]:
+    """GIS operatör/uzman komutlarını LLM olmadan çalıştırır."""
+    intent = parse_gis_ops_intent(user_text)
+    if not intent:
+        return None
+
+    title_hint = _extract_layer_title_hint(user_text) or session.last_layer_item_title
+    item_id, early = _resolve_item_for_action(
+        session=session,
+        item_id=session.last_layer_item_id,
+        item_title=title_hint,
+        owner_only=True,
+        item_type="Feature Layer",
+        question_id="gis_ops_item_pick",
+        action_message="İşlem hangi katman için yapılsın?",
+    )
+    if early:
+        session.pending_gis_ops = {"intent": intent, "params": {}}
+        return early
+
+    assert item_id
+    params: dict[str, Any] = {"layer_index": 0}
+    if intent.get("field"):
+        params["field"] = intent["field"]
+    if intent.get("where"):
+        params["where"] = intent["where"]
+
+    op = intent["op"]
+    if op == "data_quality":
+        return _run_data_quality(item_id, params)
+    if op == "summary":
+        return _run_layer_summary(item_id, params)
+    if op == "field_breakdown":
+        return _run_field_breakdown(item_id, params)
+    if op == "export":
+        return _run_layer_export(item_id, params)
+    if op == "geometry_field":
+        mode = intent.get("mode", "geometry_area_m2")
+        field_name = intent.get("field") or ("alan_m2" if mode == "geometry_area_m2" else "uzunluk_m")
+        alias = "Alan (m²)" if mode == "geometry_area_m2" else "Uzunluk (m)"
+        return _run_layer_field_update(
+            item_id,
+            {
+                "layer_index": 0,
+                "field": {
+                    "name": field_name,
+                    "alias": alias,
+                    "type": "esriFieldTypeDouble",
+                },
+                "populate": {"mode": mode},
+                "add_field": True,
+            },
+        )
+    if op == "delete":
+        title = session.last_layer_item_title or title_hint or ""
+        try:
+            detail = get_portal_item_detail(item_id)
+            title = detail.get("title") or title
+        except GISError:
+            pass
+        return _run_layer_delete_request(item_id, title, session)
+    if op == "rename":
+        new_title = intent.get("new_title")
+        if not new_title:
+            session.pending_rename = {"item_id": item_id}
+            return {"type": "message", "message": "Yeni katman adını yazın."}
+        return _run_layer_rename(item_id, new_title, session)
+    return None
+
+
+def _try_direct_session_store(session: ChatSession, user_text: str) -> Optional[dict[str, Any]]:
+    intent = parse_session_store_intent(user_text)
+    if not intent:
+        return None
+
+    if intent["op"] == "save":
+        try:
+            saved = save_session_to_disk(session.id)
+        except ValueError as exc:
+            return {"type": "message", "message": str(exc)}
+        return {
+            "type": "session_saved",
+            "message": f"Oturum kaydedildi: {saved['title']}",
+            "session_save": saved,
+        }
+
+    if intent["op"] == "list":
+        sessions = list_saved_sessions()
+        if not sessions:
+            return {
+                "type": "saved_sessions_list",
+                "message": "Henüz kayıtlı oturum yok. «oturumu kaydet» yazın.",
+                "saved_sessions": [],
+            }
+        lines = [
+            f"• {item['title']} ({item.get('saved_at', '')[:10]})"
+            for item in sessions[:10]
+        ]
+        return {
+            "type": "saved_sessions_list",
+            "message": "Kayıtlı oturumlar (devam için «oturuma devam et» yazın):",
+            "saved_sessions": sessions,
+            "sessions_text": "\n".join(lines),
+        }
+
+    if intent["op"] == "resume_latest":
+        try:
+            restored = restore_latest_session()
+        except ValueError as exc:
+            return {"type": "message", "message": str(exc)}
+        payload = session_resume_payload(restored)
+        return {
+            "type": "session_resumed",
+            "message": f"Oturum devam ediyor: {payload['title']}",
+            "session_resume": payload,
+            "session_id": restored.id,
+            "phase": restored.phase.value,
+        }
+
+    if intent["op"] == "resume_id":
+        try:
+            restored = restore_session_from_disk(intent["session_id"])
+        except ValueError as exc:
+            return {"type": "message", "message": str(exc)}
+        payload = session_resume_payload(restored)
+        return {
+            "type": "session_resumed",
+            "message": f"Oturum yüklendi: {payload['title']}",
+            "session_resume": payload,
+            "session_id": restored.id,
+            "phase": restored.phase.value,
+        }
+
+    return None
+
+
+def _try_direct_saved_commands(user_text: str) -> Optional[dict[str, Any]]:
+    intent = parse_saved_commands_intent(user_text)
+    if not intent:
+        return None
+
+    if intent["op"] == "list":
+        commands = list_saved_commands()
+        lines = [f"• {cmd['label']}: {cmd['text']}" for cmd in commands[:12]]
+        return {
+            "type": "saved_commands_list",
+            "message": "Kayıtlı komutlar (sohbete yazın veya Cmd+K ile seçin):",
+            "saved_commands": commands,
+            "commands_text": "\n".join(lines),
+        }
+
+    cmd = find_saved_command(intent.get("query", ""))
+    if not cmd:
+        return {"type": "message", "message": "Eşleşen kayıtlı komut bulunamadı."}
+    return {"type": "saved_command_run", "command": cmd}
 
 
 def _execute_portal_layer_query(
@@ -638,6 +1339,9 @@ def _execute_portal_layer_query(
 
     assert item_id
     result = _run_layer_query(item_id, params)
+    if result.get("type") == "query_results":
+        query = result.get("query") or {}
+        _remember_layer_context(session, item_id, query.get("item_title") or "")
     if llm_response.get("message") and result.get("type") == "query_results":
         result["message"] = llm_response["message"]
     return result
@@ -782,6 +1486,144 @@ def _poi_preview_rows(pois: list[Any], limit: int = 10) -> list[dict[str, str]]:
     ]
 
 
+def _run_mahalle_poi_search(params: dict[str, Any]) -> dict[str, Any]:
+    """Mahalle sınırı içinde POI arar ve haritada gösterir."""
+    mahalle = (params.get("mahalle") or "").strip()
+    category = params.get("category") or "eczane"
+    source = _resolve_poi_source(params.get("source"))
+    cat_label = CATEGORY_LABELS.get(category, category)
+
+    if not mahalle:
+        return {"type": "message", "message": "Mahalle adı belirtilmeli."}
+
+    try:
+        pois, boundary = fetch_pois_within_mahalle(mahalle=mahalle, category=category, source=source)
+    except POIError as exc:
+        return {"type": "message", "message": str(exc)}
+
+    place_label = f"{mahalle} Mahallesi"
+    if not pois:
+        return {
+            "type": "message",
+            "message": f"{place_label} sınırları içinde '{cat_label}' bulunamadı.",
+        }
+
+    boundary_layer = boundary.get("layer")
+    extra_layers = [boundary_layer] if boundary_layer else []
+    map_data = pois_to_map_preview(
+        pois,
+        place_label,
+        category,
+        source,
+        extra_layers=extra_layers,
+        analysis_label=f"{place_label} içinde · {cat_label}",
+    )
+
+    return {
+        "type": "poi_search_results",
+        "message": (
+            f"{place_label} sınırları içinde {len(pois)} {cat_label} bulundu "
+            f"(kaynak: {source.upper()})."
+        ),
+        "poi_search": {
+            "place": place_label,
+            "mahalle": mahalle,
+            "category": category,
+            "source": source,
+            "found_count": len(pois),
+            "scoped_to_mahalle": True,
+            "pois_preview": _poi_preview_rows(pois),
+        },
+        "map_preview": map_data,
+        "import_hint": "Bir yerin tam konumunu sormak için adını yazın (ör. Kilomarket nerede).",
+        "_pois_cache": pois_cache_from_records(pois),
+    }
+
+
+def _run_nearest_poi_search(params: dict[str, Any]) -> dict[str, Any]:
+    reference = (params.get("reference_place") or "").strip()
+    category = params.get("category") or "kafe"
+    count = int(params.get("count") or 1)
+    source = _resolve_poi_source(params.get("source"))
+    cat_label = CATEGORY_LABELS.get(category, category)
+    ref_label = reference.split(",")[0].strip()
+
+    if not reference:
+        return {"type": "message", "message": "En yakın arama için referans yer belirtilmeli."}
+
+    try:
+        reference_geo, ranked = fetch_nearest_pois(
+            reference,
+            category,
+            count=count,
+            source=source,
+        )
+    except POIError as exc:
+        return {"type": "message", "message": str(exc)}
+
+    nearest_poi, nearest_dist = ranked[0]
+    dist_text = f"{nearest_dist:.0f} m"
+    map_data = build_nearest_poi_map_preview(
+        reference_geo,
+        ref_label,
+        ranked,
+        category,
+        source,
+    )
+    others = ""
+    if len(ranked) > 1:
+        others = (
+            " Diğerleri: "
+            + ", ".join(f"{poi.name} ({dist:.0f} m)" for poi, dist in ranked[1:4])
+        )
+
+    pois_cache = pois_cache_from_records([poi for poi, _ in ranked])
+    return {
+        "type": "poi_search_results",
+        "message": (
+            f"{ref_label} noktasına en yakın {cat_label}: {nearest_poi.name} ({dist_text})."
+            f"{others}"
+        ),
+        "poi_search": {
+            "place": reference,
+            "category": category,
+            "source": source,
+            "found_count": len(ranked),
+            "reference_label": ref_label,
+            "nearest_distance_m": round(nearest_dist, 1),
+            "pois_preview": [
+                {
+                    "ad": poi.name,
+                    "adres": poi.address or "",
+                    "mesafe_m": f"{dist:.0f}",
+                }
+                for poi, dist in ranked[:10]
+            ],
+        },
+        "map_preview": map_data,
+        "import_hint": "Sonuçları katmana aktarmak için 'aktar' yazabilirsiniz.",
+        "_pois_cache": pois_cache,
+    }
+
+
+def _try_direct_nearest_poi(session: ChatSession, user_text: str) -> Optional[dict[str, Any]]:
+    """'X'e en yakın Y' isteklerini LLM olmadan işler."""
+    intent = parse_nearest_poi_intent(user_text)
+    if not intent:
+        return None
+
+    result = _run_nearest_poi_search(intent)
+    _store_poi_results(session, result)
+    if result.get("type") == "poi_search_results":
+        session.pending_poi_search = {
+            "place": result["poi_search"]["place"],
+            "category": result["poi_search"]["category"],
+            "source": result["poi_search"]["source"],
+        }
+        session.last_poi_place = result["poi_search"]["place"]
+    return result
+
+
 def _run_poi_search(poi_params: dict[str, Any]) -> dict[str, Any]:
     place = (poi_params.get("place") or "").strip()
     category = poi_params.get("category") or "eczane"
@@ -828,6 +1670,121 @@ def _store_poi_results(session: ChatSession, result: dict[str, Any]) -> None:
         session.last_poi_results = cache
 
 
+def _resolve_poi_category_choice(selected: str) -> Optional[str]:
+    """Çoktan seçmeli kategori cevabını kanonik POI kategorisine çevirir."""
+    category = parse_category_from_text(selected)
+    if category:
+        return category
+    key = (
+        selected.strip()
+        .lower()
+        .replace("ı", "i")
+        .replace("ğ", "g")
+        .replace("ü", "u")
+        .replace("ö", "o")
+        .replace("ş", "s")
+        .replace("ç", "c")
+    )
+    return key if key in POI_CATEGORY_FILTERS else None
+
+
+def _poi_place_labels() -> dict[str, str]:
+    return {
+        "talas": "Talas, Kayseri",
+        "melikgazi": "Melikgazi, Kayseri",
+        "kocasinan": "Kocasinan, Kayseri",
+    }
+
+
+def _build_poi_place_question(category: str, *, import_mode: bool = False, source: str = "osm") -> dict[str, Any]:
+    cat_label = CATEGORY_LABELS.get(category, category)
+    return {
+        "type": "question",
+        "message": f"{cat_label} araması için hangi bölgeyi kullanayım?",
+        "question": {
+            "id": "poi_place_pick",
+            "text": "Konum seçin veya sohbete yazın (ör. Talas, Kayseri)",
+            "options": [
+                {"id": "talas", "label": "Talas, Kayseri"},
+                {"id": "melikgazi", "label": "Melikgazi, Kayseri"},
+                {"id": "kocasinan", "label": "Kocasinan, Kayseri"},
+                {"id": "custom", "label": "Başka bir yer adı yazacağım"},
+            ],
+            "allow_multiple": False,
+        },
+    }
+
+
+def _resolve_poi_place_choice(selected: str) -> Optional[str]:
+    if selected == "custom":
+        return None
+    return _poi_place_labels().get(selected, selected)
+
+
+def _run_poi_from_place_context(session: ChatSession, ctx: dict[str, Any], place: str) -> dict[str, Any]:
+    session.last_poi_place = place
+    params = {
+        "place": place,
+        "category": ctx["category"],
+        "source": ctx.get("source") or _resolve_poi_source(None),
+    }
+    if ctx.get("import"):
+        return _execute_portal_poi_import(
+            session,
+            {"type": "portal_poi_import", "message": "POI katmana aktarılıyor", "poi_params": params},
+        )
+    return _execute_portal_poi_search(
+        session,
+        {"type": "portal_poi_search", "message": "POI aranıyor", "poi_params": params},
+    )
+
+
+def _try_direct_place_nav(session: ChatSession, user_text: str) -> Optional[dict[str, Any]]:
+    """Müze, bina veya adres gibi bir yere haritada yaklaşma isteklerini işler."""
+    intent = parse_place_nav_intent(user_text)
+    if not intent:
+        return None
+
+    try:
+        preview = build_map_point_preview(intent["place"], intent["label"], focus_zoom=18)
+    except POIError as exc:
+        return {"type": "message", "message": str(exc)}
+
+    session.last_poi_place = intent["place"]
+    return {
+        "type": "map_preview",
+        "message": f"{intent['label']} haritada yakınlaştırıldı.",
+        "map_preview": preview,
+    }
+
+
+def _geocode_place_lookup(name: str) -> Optional[dict[str, Any]]:
+    """POI listesinde yoksa yer adını geocode ile haritada bulur."""
+    query = name.strip()
+    if not query:
+        return None
+    if "kayseri" not in query.lower():
+        query = f"{query}, Kayseri"
+    try:
+        preview = build_map_point_preview(query, name, focus_zoom=18)
+    except POIError:
+        return None
+
+    focus = preview.get("focus") or {}
+    return {
+        "type": "poi_lookup_results",
+        "message": f"{name} haritada bulundu.",
+        "poi_lookup": {
+            "name": name,
+            "address": preview.get("title", ""),
+            "latitude": focus.get("lat"),
+            "longitude": focus.get("lon"),
+            "source": "geocode",
+        },
+        "map_preview": preview,
+    }
+
+
 def _try_direct_poi_lookup(session: ChatSession, user_text: str) -> Optional[dict[str, Any]]:
     """Önceki POI arama listesinden seçili kaydın konumunu gösterir."""
     intent = parse_poi_lookup_intent(user_text)
@@ -835,11 +1792,16 @@ def _try_direct_poi_lookup(session: ChatSession, user_text: str) -> Optional[dic
         return None
 
     if not session.last_poi_results:
+        if intent.get("name"):
+            geocoded = _geocode_place_lookup(intent["name"])
+            if geocoded:
+                return geocoded
         return {
             "type": "message",
             "message": (
                 "Henüz bir POI listesi yok. Önce arama yapın (ör. Melikgazi marketleri getir), "
-                "sonra 'Kilomarket nerede' diye sorun."
+                "sonra 'Kilomarket nerede' diye sorun — veya doğrudan "
+                "'Atatürk Evi Müzesi'ne yaklaş' yazabilirsiniz."
             ),
         }
 
@@ -861,6 +1823,9 @@ def _try_direct_poi_lookup(session: ChatSession, user_text: str) -> Optional[dic
 
     match = find_poi_by_name(session.last_poi_results, intent["name"])
     if not match:
+        geocoded = _geocode_place_lookup(intent["name"])
+        if geocoded:
+            return geocoded
         suggestions = suggest_poi_names(session.last_poi_results, intent["name"])
         hint = f" Benzer: {', '.join(suggestions)}" if suggestions else ""
         return {
@@ -927,8 +1892,101 @@ def _merge_map_point_layer(map_preview: dict[str, Any], point_preview: dict[str,
     return merged
 
 
+def _try_direct_mahalle_poi(session: ChatSession, user_text: str) -> Optional[dict[str, Any]]:
+    """Mahalle + POI birleşik aramayı LLM olmadan işler."""
+    intent = parse_mahalle_poi_intent(user_text)
+    if not intent:
+        return None
+
+    if intent.get("import"):
+        return _execute_portal_poi_import(
+            session,
+            {
+                "type": "portal_poi_import",
+                "message": "Mahalle POI verileri katmana aktarılıyor",
+                "poi_params": {
+                    "place": f"{intent['mahalle']} Mahallesi, Melikgazi, Kayseri",
+                    "category": intent["category"],
+                    "source": intent["source"],
+                },
+            },
+        )
+
+    result = _run_mahalle_poi_search(intent)
+    _store_poi_results(session, result)
+    if result.get("type") == "poi_search_results":
+        session.pending_poi_search = {
+            "place": result["poi_search"]["place"],
+            "category": result["poi_search"]["category"],
+            "source": result["poi_search"]["source"],
+            "mahalle": intent["mahalle"],
+        }
+        session.last_poi_place = result["poi_search"]["place"]
+    return result
+
+
+def _try_direct_mahalle_map(user_text: str) -> Optional[dict[str, Any]]:
+    """Mahalle sınırı harita isteğini LLM olmadan işler."""
+    if parse_category_from_text(user_text):
+        return None
+
+    lowered = user_text.lower()
+    if not any(keyword in lowered for keyword in ("mahalle", "sinir", "sınır", "harita", "goster", "göster")):
+        return None
+
+    from poi_manager import match_melikgazi_mahalle
+
+    matched = match_melikgazi_mahalle(user_text)
+    if not matched:
+        return None
+
+    short_name = matched.split(",")[0].replace(" Mahallesi", "").strip()
+    try:
+        preview = build_mahalle_map_preview(short_name)
+    except POIError as exc:
+        return {"type": "message", "message": str(exc)}
+
+    return {
+        "type": "map_preview",
+        "message": f"{short_name} mahallesi sınırı haritada gösteriliyor.",
+        "map_preview": preview,
+    }
+
+
 def _try_direct_geo_request(session: ChatSession, user_text: str) -> Optional[dict[str, Any]]:
     """POI araması ve harita noktası isteklerini LLM olmadan işler."""
+    gis_ops = _try_direct_gis_ops(session, user_text)
+    if gis_ops:
+        return gis_ops
+
+    layer_map = _try_direct_layer_map(session, user_text)
+    if layer_map:
+        return layer_map
+
+    saved_cmds = _try_direct_saved_commands(user_text)
+    if saved_cmds:
+        return saved_cmds
+
+    session_store = _try_direct_session_store(session, user_text)
+    if session_store:
+        return session_store
+
+    mahalle_poi = _try_direct_mahalle_poi(session, user_text)
+    if mahalle_poi:
+        return mahalle_poi
+
+    mahalle_map = _try_direct_mahalle_map(user_text)
+    if mahalle_map:
+        return mahalle_map
+
+    nearest_poi = _try_direct_nearest_poi(session, user_text)
+    if nearest_poi:
+        return nearest_poi
+
+    place_nav = _try_direct_place_nav(session, user_text)
+    if place_nav:
+        return place_nav
+
     lookup = _try_direct_poi_lookup(session, user_text)
     if lookup:
         return lookup
@@ -985,27 +2043,16 @@ def _try_direct_poi_request(session: ChatSession, user_text: str) -> Optional[di
             return None
 
     if intent.get("needs_place"):
-        cat_label = CATEGORY_LABELS.get(intent["category"], intent["category"])
         session.pending_poi_place = {
             "category": intent["category"],
             "import": intent["import"],
             "source": intent["source"],
         }
-        return {
-            "type": "question",
-            "message": f"{cat_label} araması için hangi bölgeyi kullanayım?",
-            "question": {
-                "id": "poi_place_pick",
-                "text": "Konum seçin veya sohbete yazın (ör. Talas, Kayseri)",
-                "options": [
-                    {"id": "talas", "label": "Talas, Kayseri"},
-                    {"id": "melikgazi", "label": "Melikgazi, Kayseri"},
-                    {"id": "kocasinan", "label": "Kocasinan, Kayseri"},
-                    {"id": "custom", "label": "Başka bir yer adı yazacağım"},
-                ],
-                "allow_multiple": False,
-            },
-        }
+        return _build_poi_place_question(
+            intent["category"],
+            import_mode=bool(intent["import"]),
+            source=intent["source"],
+        )
 
     params = {
         "place": intent["place"],
@@ -1188,12 +2235,20 @@ def _run_osm_layer_create(osm_params: dict[str, Any]) -> dict[str, Any]:
     except GISError as exc:
         return {"type": "message", "message": str(exc)}
 
+    map_preview = build_map_preview_from_gdf(
+        gdf,
+        title=f"{publish_result['item_title']} — {place}",
+        layer_name=feature_label,
+        analysis_label=f"OSM {feature_label} · {place}",
+    )
+
     return {
         "type": "osm_layer_results",
         "message": (
             f"{place} bölgesinden {len(features)} {feature_label} çekildi ve "
             f"'{publish_result['item_title']}' katmanı olarak yayınlandı."
         ),
+        "map_preview": map_preview,
         "osm_layer": {
             **publish_result,
             "place": place,
@@ -1459,13 +2514,194 @@ def _execute_portal_spatial_map(
     return result
 
 
+def _prepare_append_field_mapping(
+    session: ChatSession,
+    item_id: str,
+    *,
+    layer_index: int = 0,
+) -> dict[str, Any]:
+    """Katman seçildikten sonra alan eşleştirme ekranı döner."""
+    if not session.excel_bytes or not session.schema:
+        session.pending_append = False
+        return {"type": "message", "message": "Eklenecek veri bulunamadı. Önce Excel/CSV yükleyin."}
+
+    try:
+        from gis_manager import connect_gis
+
+        gis = connect_gis()
+        item = gis.content.get(item_id)
+        if not item:
+            raise GISError(f"İçerik bulunamadı: {item_id}")
+        layer_fields = list_layer_mapping_fields(item_id, layer_index)
+    except GISError as exc:
+        return {"type": "message", "message": str(exc)}
+
+    review = build_field_mapping_review(
+        session.schema.get("fields", []),
+        layer_fields,
+        item_id=item_id,
+        item_title=item.title,
+        layer_index=layer_index,
+    )
+
+    session.pending_append = False
+    session.append_target_item_id = item_id
+    session.append_layer_index = layer_index
+
+    return {
+        "type": "append_field_mapping",
+        "message": (
+            f"'{item.title}' katmanı için alan eşleştirmesi hazır "
+            f"({review['matched_count']}/{review['total_source_fields']} otomatik eşleşti). "
+            "Kontrol edip onaylayın."
+        ),
+        "field_mapping": review,
+        "phase": session.phase.value,
+    }
+
+
+def _run_excel_append(
+    session: ChatSession,
+    item_id: str,
+    *,
+    column_mapping: Optional[dict[str, str]] = None,
+    layer_index: int = 0,
+) -> dict[str, Any]:
+    """Oturumdaki tabular veriyi mevcut katmana ekler."""
+    if not session.excel_bytes or not session.excel_filename:
+        session.pending_append = False
+        session.append_target_item_id = None
+        return {"type": "message", "message": "Eklenecek veri bulunamadı. Önce Excel/CSV yükleyin."}
+
+    try:
+        gdf = excel_bytes_to_geodataframe(
+            session.excel_bytes,
+            session.schema or {},
+            session.excel_filename,
+            full_schema=session.excel_full_schema,
+        )
+        result = append_geodataframe_to_layer(
+            item_id,
+            gdf,
+            layer_index,
+            column_mapping=column_mapping,
+        )
+    except (ExcelImportError, GISError) as exc:
+        return {"type": "message", "message": str(exc)}
+
+    session.pending_append = False
+    session.append_target_item_id = None
+    session.excel_bytes = None
+    session.excel_filename = None
+    session.excel_full_schema = None
+    session.schema = None
+    session.phase = SessionPhase.DONE
+
+    return {
+        "type": "append_results",
+        "message": (
+            f"{result['added_count']} kayıt '{result['item_title']}' katmanına eklendi. "
+            f"Toplam kayıt: {result['total_count']}."
+        ),
+        "append": result,
+        "phase": session.phase.value,
+    }
+
+
+def confirm_append_with_mapping(
+    session_id: str,
+    item_id: str,
+    field_mapping: dict[str, str],
+    layer_index: int = 0,
+) -> dict[str, Any]:
+    """Onaylanmış alan eşleştirmesiyle veriyi katmana ekler."""
+    session = get_session(session_id)
+
+    if session.append_target_item_id and session.append_target_item_id != item_id:
+        raise ValueError("Katman seçimi oturumla uyuşmuyor.")
+
+    cleaned_mapping = {
+        source: (target or "").strip()
+        for source, target in field_mapping.items()
+        if (target or "").strip()
+    }
+    if not cleaned_mapping:
+        raise ValueError("En az bir alan eşleştirmesi gerekli.")
+
+    return _run_excel_append(
+        session,
+        item_id,
+        column_mapping=cleaned_mapping,
+        layer_index=layer_index,
+    )
+
+
+def _handle_pending_append(session: ChatSession, user_text: str) -> dict[str, Any]:
+    """Bekleyen katman ekleme işlemini çözer."""
+    item_id, early = _resolve_item_for_action(
+        session=session,
+        item_id=None,
+        item_title=user_text.strip(),
+        owner_only=True,
+        item_type="Feature Layer",
+        question_id="append_item_pick",
+        action_message="Veriler hangi katmana eklensin?",
+    )
+    if early:
+        return early
+    assert item_id
+    return _prepare_append_field_mapping(session, item_id)
+
+
 def send_message(session_id: str, user_text: str) -> dict[str, Any]:
     """Kullanıcı mesajını işler ve asistan yanıtını döner."""
     session = get_session(session_id)
     session.messages.append(ChatMessage(role="user", content=user_text))
 
+    if session.pending_append:
+        llm_response = _handle_pending_append(session, user_text)
+        session.messages.append(
+            ChatMessage(role="assistant", content=json.dumps(llm_response, ensure_ascii=False))
+        )
+        return _format_response(session, llm_response)
+
+    if session.pending_rename:
+        item_id = session.pending_rename.get("item_id") or session.last_layer_item_id
+        session.pending_rename = None
+        if not item_id:
+            llm_response = {"type": "message", "message": "Yeniden adlandırılacak katman bulunamadı."}
+        else:
+            llm_response = _run_layer_rename(item_id, user_text, session)
+        session.messages.append(
+            ChatMessage(role="assistant", content=json.dumps(llm_response, ensure_ascii=False))
+        )
+        return _format_response(session, llm_response)
+
+    if session.pending_poi_place and session.pending_poi_place.get("category"):
+        if not looks_like_question_answer(user_text):
+            ctx = session.pending_poi_place
+            session.pending_poi_place = None
+            place = match_known_place(user_text) or user_text.strip()
+            if place:
+                llm_response = _run_poi_from_place_context(session, ctx, place)
+                session.messages.append(
+                    ChatMessage(role="assistant", content=json.dumps(llm_response, ensure_ascii=False))
+                )
+                return _format_response(session, llm_response)
+
     direct_poi = _try_direct_geo_request(session, user_text)
     if direct_poi:
+        if direct_poi.get("type") == "saved_command_run":
+            cmd_text = direct_poi["command"]["text"]
+            session.messages.pop()
+            return send_message(session_id, cmd_text)
+        if direct_poi.get("type") == "session_resumed":
+            session.messages.pop()
+            restored = get_session(direct_poi["session_id"])
+            restored.messages.append(
+                ChatMessage(role="assistant", content=json.dumps(direct_poi, ensure_ascii=False))
+            )
+            return _format_response(restored, direct_poi)
         session.messages.append(
             ChatMessage(role="assistant", content=json.dumps(direct_poi, ensure_ascii=False))
         )
@@ -1505,6 +2741,10 @@ def send_message(session_id: str, user_text: str) -> dict[str, Any]:
     if response_type == "portal_osm_layer":
         osm_params = llm_response.get("osm_params") or {}
         llm_response = _run_osm_layer_create(osm_params)
+        if llm_response.get("type") == "osm_layer_results":
+            layer = llm_response.get("osm_layer") or {}
+            if layer.get("item_id"):
+                _remember_layer_context(session, layer["item_id"], layer.get("item_title") or "")
         response_type = llm_response.get("type", "message")
 
     if response_type == "layer_filter_preview":
@@ -1517,6 +2757,30 @@ def send_message(session_id: str, user_text: str) -> dict[str, Any]:
 
     if response_type == "portal_spatial_map":
         llm_response = _execute_portal_spatial_map(session, llm_response)
+        response_type = llm_response.get("type", "message")
+
+    if response_type == "portal_data_quality":
+        llm_response = _execute_portal_data_quality(session, llm_response)
+        response_type = llm_response.get("type", "message")
+
+    if response_type == "portal_layer_summary":
+        llm_response = _execute_portal_layer_summary(session, llm_response)
+        response_type = llm_response.get("type", "message")
+
+    if response_type == "portal_field_breakdown":
+        llm_response = _execute_portal_field_breakdown(session, llm_response)
+        response_type = llm_response.get("type", "message")
+
+    if response_type == "portal_layer_export":
+        llm_response = _execute_portal_layer_export(session, llm_response)
+        response_type = llm_response.get("type", "message")
+
+    if response_type == "portal_layer_delete":
+        llm_response = _execute_portal_layer_delete(session, llm_response)
+        response_type = llm_response.get("type", "message")
+
+    if response_type == "portal_layer_rename":
+        llm_response = _execute_portal_layer_rename(session, llm_response)
         response_type = llm_response.get("type", "message")
 
     if response_type == "layer_filter_publish":
@@ -1567,6 +2831,9 @@ def answer_question(session_id: str, question_id: str, selected_ids: list[str]) 
             ChatMessage(role="user", content=f"[Soru: {question_id}] Seçilen: {selected_id}")
         )
         llm_response = _run_layer_query(selected_id, query_params)
+        if llm_response.get("type") == "query_results":
+            query = llm_response.get("query") or {}
+            _remember_layer_context(session, selected_id, query.get("item_title") or "")
         session.messages.append(
             ChatMessage(role="assistant", content=json.dumps(llm_response, ensure_ascii=False))
         )
@@ -1580,6 +2847,17 @@ def answer_question(session_id: str, question_id: str, selected_ids: list[str]) 
             ChatMessage(role="user", content=f"[Soru: {question_id}] Seçilen: {selected_id}")
         )
         llm_response = _run_layer_seed(selected_id, seed_params)
+        session.messages.append(
+            ChatMessage(role="assistant", content=json.dumps(llm_response, ensure_ascii=False))
+        )
+        return _format_response(session, llm_response)
+
+    if question_id == "append_item_pick" and selected_ids and session.excel_bytes:
+        selected_id = selected_ids[0]
+        session.messages.append(
+            ChatMessage(role="user", content=f"[Soru: {question_id}] Seçilen: {selected_id}")
+        )
+        llm_response = _prepare_append_field_mapping(session, selected_id)
         session.messages.append(
             ChatMessage(role="assistant", content=json.dumps(llm_response, ensure_ascii=False))
         )
@@ -1619,6 +2897,63 @@ def answer_question(session_id: str, question_id: str, selected_ids: list[str]) 
         )
         return _format_response(session, llm_response)
 
+    if question_id in {"poi_category", "poi_place"} and selected_ids:
+        selected = selected_ids[0]
+        session.messages.append(
+            ChatMessage(role="user", content=f"[Soru: {question_id}] Seçilen: {selected}")
+        )
+        if question_id == "poi_category":
+            category = _resolve_poi_category_choice(selected)
+            if not category:
+                llm_response = {
+                    "type": "message",
+                    "message": f"Desteklenmeyen POI kategorisi: {selected}.",
+                }
+            else:
+                pending = session.pending_poi_place or {}
+                ctx = {
+                    **pending,
+                    "category": category,
+                    "import": bool(pending.get("import")),
+                    "source": pending.get("source") or _resolve_poi_source(None),
+                }
+                session.pending_poi_place = ctx
+                if session.last_poi_place:
+                    session.pending_poi_place = None
+                    llm_response = _run_poi_from_place_context(session, ctx, session.last_poi_place)
+                else:
+                    llm_response = _build_poi_place_question(
+                        category,
+                        import_mode=ctx["import"],
+                        source=ctx["source"],
+                    )
+        else:
+            ctx = session.pending_poi_place
+            if not ctx or not ctx.get("category"):
+                llm_response = {
+                    "type": "message",
+                    "message": "Önce POI kategorisi seçin (ör. market, eczane, kafe).",
+                }
+            elif selected == "custom":
+                llm_response = {
+                    "type": "message",
+                    "message": "Lütfen yer adını yazın (ör. Talas, Kayseri veya Hünat Mahallesi, Melikgazi).",
+                }
+            else:
+                place = _resolve_poi_place_choice(selected)
+                if not place:
+                    llm_response = {
+                        "type": "message",
+                        "message": "Lütfen yer adını yazın (ör. Talas, Kayseri veya Hünat Mahallesi, Melikgazi).",
+                    }
+                else:
+                    session.pending_poi_place = None
+                    llm_response = _run_poi_from_place_context(session, ctx, place)
+        session.messages.append(
+            ChatMessage(role="assistant", content=json.dumps(llm_response, ensure_ascii=False))
+        )
+        return _format_response(session, llm_response)
+
     if question_id == "poi_place_pick" and selected_ids and session.pending_poi_place:
         selected = selected_ids[0]
         ctx = session.pending_poi_place
@@ -1627,33 +2962,37 @@ def answer_question(session_id: str, question_id: str, selected_ids: list[str]) 
             ChatMessage(role="user", content=f"[Soru: {question_id}] Seçilen: {selected}")
         )
         if selected == "custom":
+            session.pending_poi_place = ctx
             llm_response = {
                 "type": "message",
                 "message": "Lütfen yer adını yazın (ör. Talas, Kayseri veya Hünat Mahallesi, Melikgazi).",
             }
         else:
-            place_labels = {
-                "talas": "Talas, Kayseri",
-                "melikgazi": "Melikgazi, Kayseri",
-                "kocasinan": "Kocasinan, Kayseri",
-            }
-            place = place_labels.get(selected, selected)
-            session.last_poi_place = place
-            params = {
-                "place": place,
-                "category": ctx["category"],
-                "source": ctx["source"],
-            }
-            if ctx.get("import"):
-                llm_response = _execute_portal_poi_import(
-                    session,
-                    {"type": "portal_poi_import", "poi_params": params},
-                )
+            place = _resolve_poi_place_choice(selected)
+            if not place:
+                session.pending_poi_place = ctx
+                llm_response = {
+                    "type": "message",
+                    "message": "Lütfen yer adını yazın (ör. Talas, Kayseri veya Hünat Mahallesi, Melikgazi).",
+                }
             else:
-                llm_response = _execute_portal_poi_search(
-                    session,
-                    {"type": "portal_poi_search", "poi_params": params},
-                )
+                llm_response = _run_poi_from_place_context(session, ctx, place)
+        session.messages.append(
+            ChatMessage(role="assistant", content=json.dumps(llm_response, ensure_ascii=False))
+        )
+        return _format_response(session, llm_response)
+
+    if question_id == "delete_item_confirm" and selected_ids and session.pending_delete:
+        selected = selected_ids[0]
+        pending = session.pending_delete
+        session.pending_delete = None
+        session.messages.append(
+            ChatMessage(role="user", content=f"[Soru: {question_id}] Seçilen: {selected}")
+        )
+        if selected == "confirm_delete":
+            llm_response = _run_layer_delete(pending["item_id"])
+        else:
+            llm_response = {"type": "message", "message": "Silme işlemi iptal edildi."}
         session.messages.append(
             ChatMessage(role="assistant", content=json.dumps(llm_response, ensure_ascii=False))
         )
@@ -1668,6 +3007,86 @@ def answer_question(session_id: str, question_id: str, selected_ids: list[str]) 
         )
         llm_response = _run_poi_import(selected_id, poi_params)
         _store_poi_results(session, llm_response)
+        session.messages.append(
+            ChatMessage(role="assistant", content=json.dumps(llm_response, ensure_ascii=False))
+        )
+        return _format_response(session, llm_response)
+
+    if question_id == "gis_ops_item_pick" and selected_ids:
+        selected_id = selected_ids[0]
+        pending = session.pending_gis_ops
+        session.pending_gis_ops = None
+        session.messages.append(
+            ChatMessage(role="user", content=f"[Soru: {question_id}] Seçilen: {selected_id}")
+        )
+        params: dict[str, Any] = {"layer_index": 0}
+        op: Optional[str] = None
+        if pending:
+            if pending.get("admin_op"):
+                op = pending["admin_op"]
+                params = {**(pending.get("admin_params") or {}), **params}
+            elif pending.get("intent"):
+                intent = pending["intent"]
+                op = intent.get("op")
+                if intent.get("field"):
+                    params["field"] = intent["field"]
+                if intent.get("where"):
+                    params["where"] = intent["where"]
+                if intent.get("mode"):
+                    params["mode"] = intent["mode"]
+            else:
+                op_map = {
+                    "portal_data_quality": "data_quality",
+                    "portal_layer_summary": "summary",
+                    "portal_field_breakdown": "field_breakdown",
+                    "portal_layer_export": "export",
+                }
+                op = op_map.get(pending.get("type", ""))
+                params = {**(pending.get("ops_params") or {}), **params}
+
+        _remember_layer_context(session, selected_id, params.get("item_title") or "")
+        if op == "data_quality":
+            llm_response = _run_data_quality(selected_id, params)
+        elif op == "summary":
+            llm_response = _run_layer_summary(selected_id, params)
+        elif op == "field_breakdown":
+            llm_response = _run_field_breakdown(selected_id, params)
+        elif op == "export":
+            llm_response = _run_layer_export(selected_id, params)
+        elif op == "geometry_field":
+            mode = params.get("mode", "geometry_area_m2")
+            field_name = params.get("field") or ("alan_m2" if mode == "geometry_area_m2" else "uzunluk_m")
+            alias = "Alan (m²)" if mode == "geometry_area_m2" else "Uzunluk (m)"
+            llm_response = _run_layer_field_update(
+                selected_id,
+                {
+                    "layer_index": 0,
+                    "field": {
+                        "name": field_name,
+                        "alias": alias,
+                        "type": "esriFieldTypeDouble",
+                    },
+                    "populate": {"mode": mode},
+                    "add_field": True,
+                },
+            )
+        elif op == "delete":
+            title = params.get("item_title") or ""
+            try:
+                title = title or get_portal_item_detail(selected_id).get("title", "")
+            except GISError:
+                pass
+            llm_response = _run_layer_delete_request(selected_id, title, session)
+        elif op == "rename":
+            new_title = params.get("new_title")
+            if not new_title:
+                session.pending_rename = {"item_id": selected_id}
+                llm_response = {"type": "message", "message": "Yeni katman adını yazın."}
+            else:
+                llm_response = _run_layer_rename(selected_id, new_title, session)
+        else:
+            llm_response = _run_layer_summary(selected_id, params)
+
         session.messages.append(
             ChatMessage(role="assistant", content=json.dumps(llm_response, ensure_ascii=False))
         )
@@ -1721,8 +3140,74 @@ def answer_question(session_id: str, question_id: str, selected_ids: list[str]) 
         return _format_response(session, llm_response)
 
     labels = ", ".join(selected_ids)
-    answer_text = f"[Soru: {question_id}] Seçilen: {labels}"
-    return send_message(session_id, answer_text)
+    session.messages.append(
+        ChatMessage(role="user", content=f"[Soru: {question_id}] Seçilen: {labels}")
+    )
+    llm_response = {
+        "type": "message",
+        "message": (
+            f"'{question_id}' sorusu işlenemedi. Lütfen isteğinizi doğrudan yazın "
+            "(ör. Hunat mahallesindeki marketleri getir)."
+        ),
+    }
+    session.messages.append(
+        ChatMessage(role="assistant", content=json.dumps(llm_response, ensure_ascii=False))
+    )
+    return _format_response(session, llm_response)
+
+
+def confirm_excel_coordinates(
+    session_id: str,
+    lat_column: str,
+    lon_column: str,
+    *,
+    source_epsg: Optional[int] = None,
+) -> dict[str, Any]:
+    """Oturumda bekleyen dosya için koordinat sütunlarını onaylar."""
+    session = get_session(session_id)
+    if not session.excel_bytes or not session.excel_filename:
+        raise ValueError("Koordinat eşleştirmesi için yüklü dosya bulunamadı.")
+
+    session.pending_coord_mapping = False
+    session.import_lat_column = lat_column
+    session.import_lon_column = lon_column
+    session.import_source_epsg = source_epsg
+    return process_excel_upload(
+        session_id,
+        session.excel_bytes,
+        session.excel_filename,
+        lat_column=lat_column,
+        lon_column=lon_column,
+        source_epsg=source_epsg,
+    )
+
+
+def confirm_excel_columns(
+    session_id: str,
+    columns: list[dict[str, Any]],
+    *,
+    label_column: Optional[str] = None,
+    lat_column: Optional[str] = None,
+    lon_column: Optional[str] = None,
+    source_epsg: Optional[int] = None,
+) -> dict[str, Any]:
+    """Sütun eşleştirmesini onaylayıp önizlemeye geçer."""
+    session = get_session(session_id)
+    if not session.excel_bytes or not session.excel_filename:
+        raise ValueError("Sütun eşleştirmesi için yüklü dosya bulunamadı.")
+
+    session.pending_column_mapping = False
+    return process_excel_upload(
+        session_id,
+        session.excel_bytes,
+        session.excel_filename,
+        lat_column=lat_column or session.import_lat_column,
+        lon_column=lon_column or session.import_lon_column,
+        source_epsg=source_epsg or session.import_source_epsg,
+        column_config=columns,
+        label_column=label_column,
+        skip_column_mapping=True,
+    )
 
 
 def process_excel_upload(
@@ -1730,14 +3215,93 @@ def process_excel_upload(
     data: bytes,
     filename: str,
     service_name: Optional[str] = None,
+    *,
+    lat_column: Optional[str] = None,
+    lon_column: Optional[str] = None,
+    source_epsg: Optional[int] = None,
+    column_config: Optional[list[dict[str, Any]]] = None,
+    label_column: Optional[str] = None,
+    skip_column_mapping: bool = False,
 ) -> dict[str, Any]:
-    """Excel dosyasını analiz eder, şemayı oturuma yazar ve önizleme döner."""
+    """Excel/CSV/GeoJSON/Shapefile dosyasını analiz eder, şemayı oturuma yazar ve önizleme döner."""
     session = get_session(session_id)
 
-    try:
-        preview = parse_excel_preview(data, filename, service_name=service_name)
-    except ExcelImportError as exc:
-        return {"type": "message", "message": str(exc)}
+    if is_geospatial_filename(filename):
+        try:
+            preview = parse_geospatial_preview(
+                data,
+                filename,
+                service_name=service_name,
+                column_config=column_config,
+                label_column=label_column,
+            )
+        except ExcelImportError as exc:
+            return {"type": "message", "message": str(exc)}
+    else:
+        try:
+            df = read_tabular_bytes(data, filename)
+        except ExcelImportError as exc:
+            return {"type": "message", "message": str(exc)}
+
+        resolved_lat = lat_column or session.import_lat_column
+        resolved_lon = lon_column or session.import_lon_column
+        if not resolved_lat or not resolved_lon:
+            auto_lat, auto_lon = detect_coordinate_columns(list(df.columns))
+            resolved_lat = resolved_lat or auto_lat
+            resolved_lon = resolved_lon or auto_lon
+
+        if not resolved_lat or not resolved_lon:
+            session.excel_bytes = data
+            session.excel_filename = filename
+            session.pending_coord_mapping = True
+            mapping = build_coordinate_mapping_payload(df, filename)
+            return {
+                "type": "coordinate_mapping_required",
+                "session_id": session.id,
+                "message": (
+                    "Koordinat sütunları otomatik bulunamadı. "
+                    "Lütfen enlem (Y) ve boylam (X) sütunlarını seçin."
+                ),
+                "coordinate_mapping": mapping,
+                "phase": session.phase.value,
+            }
+
+        if not skip_column_mapping and column_config is None:
+            session.excel_bytes = data
+            session.excel_filename = filename
+            session.import_lat_column = resolved_lat
+            session.import_lon_column = resolved_lon
+            session.import_source_epsg = source_epsg
+            session.pending_column_mapping = True
+            column_payload = build_column_mapping_payload(df, resolved_lat, resolved_lon, filename)
+            return {
+                "type": "column_mapping_required",
+                "session_id": session.id,
+                "message": (
+                    "Sütun eşleştirmesini kontrol edin: hangi alanlar katmana dahil edilsin, "
+                    "etiket sütunu hangisi olsun?"
+                ),
+                "column_mapping": column_payload,
+                "phase": session.phase.value,
+            }
+
+        try:
+            preview = parse_excel_preview(
+                data,
+                filename,
+                service_name=service_name,
+                lat_column=resolved_lat,
+                lon_column=resolved_lon,
+                source_epsg=source_epsg or session.import_source_epsg,
+                df=df,
+                column_config=column_config,
+                label_column=label_column,
+            )
+        except ExcelImportError as exc:
+            return {"type": "message", "message": str(exc)}
+
+    session.pending_coord_mapping = False
+    session.pending_column_mapping = False
 
     schema = preview["schema"]
     try:
@@ -1755,16 +3319,34 @@ def process_excel_upload(
     session.excel_bytes = data
     session.excel_filename = filename
     session.excel_full_schema = preview["full_schema"]
+    session.last_excel_preview = preview.get("excel_preview") or {
+        "filename": preview["filename"],
+        "row_count": preview["row_count"],
+        "imported_count": preview["imported_count"],
+        "skipped_count": preview.get("skipped_count", 0),
+        "import_type": preview.get("import_type"),
+        "geometry_type": preview.get("geometry_type"),
+        "coord_mode_label": preview.get("coord_mode_label"),
+        "preview_rows": preview.get("preview_rows", []),
+    }
     session.schema = validated
     session.phase = SessionPhase.SCHEMA_REVIEW
 
-    message = (
-        f"{filename} dosyasından {preview['imported_count']} kayıt okundu "
-        f"({preview['lat_column']} / {preview['lon_column']} koordinatları). "
-        f"Katman şeması hazır; onaylayıp yayınlayabilirsiniz."
-    )
-    if preview["skipped_count"]:
-        message += f" {preview['skipped_count']} satır geçersiz koordinat nedeniyle atlandı."
+    if preview.get("import_type") == "geospatial":
+        geom_label = preview.get("geometry_type", "esriGeometryPoint")
+        message = (
+            f"{filename} dosyasından {preview['imported_count']} coğrafi kayıt okundu "
+            f"({geom_label}). Katman şeması hazır; onaylayıp yayınlayabilirsiniz."
+        )
+    else:
+        coord_info = preview.get("coord_mode_label") or "WGS84"
+        message = (
+            f"{filename} dosyasından {preview['imported_count']} kayıt okundu "
+            f"({preview['lat_column']} / {preview['lon_column']}, {coord_info}). "
+            f"Katman şeması hazır; onaylayıp yayınlayabilirsiniz."
+        )
+        if preview["skipped_count"]:
+            message += f" {preview['skipped_count']} satır geçersiz koordinat nedeniyle atlandı."
 
     return {
         "type": "excel_preview",
@@ -1776,13 +3358,19 @@ def process_excel_upload(
             "filename": preview["filename"],
             "row_count": preview["row_count"],
             "imported_count": preview["imported_count"],
-            "skipped_count": preview["skipped_count"],
-            "lat_column": preview["lat_column"],
-            "lon_column": preview["lon_column"],
-            "columns": preview["columns"],
-            "preview_rows": preview["preview_rows"],
+            "skipped_count": preview.get("skipped_count", 0),
+            "import_type": preview.get("import_type", "tabular"),
+            "geometry_type": preview.get("geometry_type"),
+            "lat_column": preview.get("lat_column"),
+            "lon_column": preview.get("lon_column"),
+            "coord_mode": preview.get("coord_mode"),
+            "coord_mode_label": preview.get("coord_mode_label"),
+            "source_epsg": preview.get("source_epsg"),
+            "columns": preview.get("columns", []),
+            "preview_rows": preview.get("preview_rows", []),
         },
         "phase": session.phase.value,
+        "publish_summary": build_publish_summary(session),
         "confirmation": get_confirmation_options(),
     }
 
@@ -1887,8 +3475,21 @@ def confirm_schema(
     if action == "approve":
         if not session.schema:
             raise ValueError("Onaylanacak şema bulunamadı.")
-        if publish_mode not in ("arcgis", "postgis"):
-            raise ValueError("Geçersiz yayın modu. 'arcgis' veya 'postgis' olmalı.")
+        if publish_mode not in ("arcgis", "postgis", "append"):
+            raise ValueError("Geçersiz yayın modu. 'arcgis', 'postgis' veya 'append' olmalı.")
+
+        if publish_mode == "append":
+            session.pending_append = True
+            session.phase = SessionPhase.CHATTING
+            return {
+                "type": "message",
+                "message": (
+                    "Mevcut katmana eklemek için katman adını yazın "
+                    "(ör. 'eczaneler' veya portalda görünen tam başlık)."
+                ),
+                "schema": session.schema,
+                "phase": session.phase.value,
+            }
 
         session.publish_mode = publish_mode
         session.phase = SessionPhase.PUBLISHING
@@ -1914,6 +3515,7 @@ def get_confirmation_options() -> dict[str, Any]:
             "options": [
                 {"id": "arcgis", "label": "Sadece ArcGIS'e yayınla"},
                 {"id": "postgis", "label": "PostGIS tablosu oluştur + ArcGIS'e yayınla"},
+                {"id": "append", "label": "Mevcut katmana ekle"},
                 {"id": "revise", "label": "Şemayı düzelt"},
                 {"id": "cancel", "label": "İptal et"},
             ],
@@ -1931,5 +3533,6 @@ def _format_response(session: ChatSession, llm_response: dict[str, Any]) -> dict
 
     if session.phase == SessionPhase.SCHEMA_REVIEW and session.schema:
         result["confirmation"] = get_confirmation_options()
+        result["publish_summary"] = build_publish_summary(session)
 
     return result

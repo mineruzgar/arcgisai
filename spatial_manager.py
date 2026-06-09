@@ -4,11 +4,12 @@ from typing import Any, Optional
 
 import geopandas as gpd
 import pandas as pd
-from shapely.geometry import LineString, Point, Polygon, base, mapping
+from shapely.geometry import LineString, Point, Polygon, base, mapping, shape
 
 from filter_manager import polyline_length_meters, _extract_paths_from_geometry, _is_web_mercator
 from gis_manager import GISError, _get_feature_layer, connect_gis
-from poi_manager import POIError, geocode_place
+from mahalle_manager import fetch_mahalle_boundary
+from poi_manager import POIError, geocode_place, match_melikgazi_mahalle, resolve_mahalle_place
 
 # Kayseri / Melikgazi bölgesi için metrik CRS
 METRIC_CRS = "EPSG:32636"
@@ -163,6 +164,15 @@ def build_reference_geometry(
             raise SpatialError("Referans konumu belirtilmedi.")
         geom: base.BaseGeometry = geocode_to_point(place)
         label = place
+    elif ref_type == "mahalle":
+        mahalle = reference.get("mahalle") or reference.get("place") or reference.get("name")
+        if not mahalle:
+            raise SpatialError("Mahalle adı belirtilmedi.")
+        matched = match_melikgazi_mahalle(mahalle) or mahalle
+        boundary = fetch_mahalle_boundary(matched.split(",")[0] if "," in matched else mahalle)
+        feature = boundary["geojson"]["features"][0]
+        geom = shape(feature["geometry"])
+        label = boundary.get("label") or resolve_mahalle_place(mahalle)
     elif ref_type == "bbox":
         bbox = geocode_place(reference.get("place", ""))
         geom = Polygon(
@@ -194,9 +204,59 @@ def _buffer_geometry(geometry: base.BaseGeometry, distance_m: float) -> base.Bas
     return gpd.GeoDataFrame(geometry=buffered, crs=METRIC_CRS).to_crs("EPSG:4326").geometry.iloc[0]
 
 
+def _features_to_geodataframe(features: list[Any]) -> gpd.GeoDataFrame:
+    rows: list[dict[str, Any]] = []
+    for feature in features or []:
+        paths, spatial_reference = _extract_paths_from_geometry(feature.geometry)
+        shapely_geom, _ = _geometry_dict_to_shapely(feature.geometry)
+        if shapely_geom is None:
+            continue
+
+        attrs = dict(feature.attributes)
+        length_m = None
+        if paths:
+            length_m = polyline_length_meters(paths, spatial_reference)
+
+        rows.append(
+            {
+                **attrs,
+                "geometry": shapely_geom,
+                "_length_m": length_m,
+            }
+        )
+
+    if not rows:
+        return gpd.GeoDataFrame(columns=["geometry"], geometry="geometry", crs="EPSG:4326")
+    return gpd.GeoDataFrame(rows, geometry="geometry", crs="EPSG:4326")
+
+
+def query_layer_geodataframe(
+    layer: Any,
+    *,
+    where: str = "1=1",
+    max_features: int = 8000,
+) -> gpd.GeoDataFrame:
+    """Katmandan WHERE ile GeoDataFrame yükler."""
+    where_clause = (where or "1=1").strip() or "1=1"
+    limit = max(1, min(int(max_features), 8000))
+    try:
+        result = layer.query(
+            where=where_clause,
+            out_fields="*",
+            return_geometry=True,
+            result_record_count=limit,
+        )
+    except Exception as exc:
+        raise GISError(f"Katman sorgusu başarısız: {exc}") from exc
+    return _features_to_geodataframe(result.features)
+
+
 def load_layer_geodataframe(
     item_id: str,
     layer_index: int = 0,
+    *,
+    where: str = "1=1",
+    max_features: int = 8000,
 ) -> tuple[Any, Any, gpd.GeoDataFrame]:
     """Portal katmanını GeoDataFrame olarak yükler."""
     gis = connect_gis()
@@ -205,33 +265,12 @@ def load_layer_geodataframe(
         raise GISError(f"İçerik bulunamadı: {item_id}")
 
     layer = _get_feature_layer(item, layer_index)
-    result = layer.query(where="1=1", out_fields="*", return_geometry=True)
-
-    rows: list[dict[str, Any]] = []
-    if result.features:
-        for feature in result.features:
-            paths, spatial_reference = _extract_paths_from_geometry(feature.geometry)
-            shapely_geom, _ = _geometry_dict_to_shapely(feature.geometry)
-            if shapely_geom is None:
-                continue
-
-            attrs = dict(feature.attributes)
-            length_m = None
-            if paths:
-                length_m = polyline_length_meters(paths, spatial_reference)
-
-            rows.append(
-                {
-                    **attrs,
-                    "geometry": shapely_geom,
-                    "_length_m": length_m,
-                }
-            )
-
-    if not rows:
-        gdf = gpd.GeoDataFrame(columns=["geometry"], geometry="geometry", crs="EPSG:4326")
+    where_clause = (where or "1=1").strip() or "1=1"
+    if where_clause in ("", "1=1"):
+        result = layer.query(where="1=1", out_fields="*", return_geometry=True)
+        gdf = _features_to_geodataframe(result.features)
     else:
-        gdf = gpd.GeoDataFrame(rows, geometry="geometry", crs="EPSG:4326")
+        gdf = query_layer_geodataframe(layer, where=where_clause, max_features=max_features)
 
     return item, layer, gdf
 
@@ -511,12 +550,13 @@ def list_spatial_capabilities() -> dict[str, Any]:
     """Agent ve API için desteklenen coğrafi işlemleri döner."""
     return {
         "relations": SUPPORTED_RELATIONS,
-        "reference_types": ["place", "geocode", "bbox"],
+        "reference_types": ["place", "geocode", "bbox", "mahalle"],
         "reference_steps": ["buffer"],
         "target_filters": ["min_length", "attribute_equals"],
         "examples": [
             "Melikgazi Belediyesi konumuna 100m tampon at ve kesişen yolları getir",
-            "Hünat mahallesi sınırları içinde kalan yollar",
+            "Hunat mahallesi sınırları içinde kalan yollar",
+            "Erciyesevler mahallesine 500 metre tampon çiz ve kesişen noktaları getir",
             "Belediye binasına en yakın 5 yol",
             "30 metreden uzun yollar",
             "Sonuçları haritada göster",

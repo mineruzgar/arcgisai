@@ -1,6 +1,7 @@
 """Harici kaynaklardan (OSM) POI ve vektör verisi çekme."""
 
 import json
+import math
 import re
 import time
 import urllib.error
@@ -10,7 +11,7 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 import geopandas as gpd
-from shapely.geometry import LineString, Polygon
+from shapely.geometry import LineString, Point, Polygon
 
 from config import get_poi_config
 
@@ -175,6 +176,66 @@ def geocode_place(place: str) -> dict[str, Any]:
     }
 
 
+def fetch_place_boundary(place: str) -> dict[str, Any]:
+    """Yer adı için sınır poligonu döner (Nominatim polygon_geojson)."""
+    if not place.strip():
+        raise POIError("Konum belirtilmedi.")
+
+    time.sleep(1)
+    results = _http_get_json(
+        NOMINATIM_URL,
+        {"q": place, "format": "json", "limit": 1, "polygon_geojson": 1},
+    )
+    if not results:
+        raise POIError(f"Sınır bulunamadı: {place}")
+
+    item = results[0]
+    geojson = item.get("geojson")
+    if not geojson:
+        bbox = geocode_place(place)
+        geojson = {
+            "type": "Polygon",
+            "coordinates": [
+                [
+                    [bbox["west"], bbox["south"]],
+                    [bbox["east"], bbox["south"]],
+                    [bbox["east"], bbox["north"]],
+                    [bbox["west"], bbox["north"]],
+                    [bbox["west"], bbox["south"]],
+                ]
+            ],
+        }
+
+    label = item.get("display_name", place)
+    return {
+        "place": place,
+        "label": label,
+        "lat": float(item["lat"]),
+        "lon": float(item["lon"]),
+        "geojson": {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "geometry": geojson,
+                    "properties": {"ad": label.split(",")[0], "label": label},
+                }
+            ],
+        },
+    }
+
+
+def resolve_mahalle_place(mahalle: str) -> str:
+    """Mahalle adını Nominatim sorgusu için tam yere çevirir."""
+    matched = match_melikgazi_mahalle(mahalle)
+    if matched:
+        return matched
+    cleaned = mahalle.strip()
+    if "mahalle" not in cleaned.lower():
+        return _melikgazi_mahalle_label(cleaned)
+    return f"{cleaned}, Melikgazi, Kayseri"
+
+
 def _build_overpass_query(filters: list[str], bbox: dict[str, Any], out_format: str = "center") -> str:
     south, west, north, east = bbox["south"], bbox["west"], bbox["north"], bbox["east"]
     bbox_str = f"{south},{west},{north},{east}"
@@ -273,15 +334,13 @@ def fetch_pois(place: str, category: str, source: Optional[str] = None) -> list[
     raise POIError(f"Desteklenmeyen POI kaynağı: {src}. Şimdilik POI_DEFAULT_SOURCE=osm kullanın.")
 
 
-def fetch_osm_pois(place: str, category: str) -> list[PoiRecord]:
-    """Belirtilen konumda OSM POI kayıtlarını getirir."""
-    category_key = _normalize_category(category)
+def _fetch_osm_pois_in_bbox(category_key: str, bbox: dict[str, Any]) -> list[PoiRecord]:
+    """Verilen bbox içinde OSM POI kayıtlarını getirir."""
     filters = POI_CATEGORY_FILTERS.get(category_key)
     if not filters:
         known = ", ".join(sorted(set(POI_CATEGORY_FILTERS.keys())))
-        raise POIError(f"Desteklenmeyen kategori: {category}. Desteklenenler: {known}")
+        raise POIError(f"Desteklenmeyen kategori: {category_key}. Desteklenenler: {known}")
 
-    bbox = geocode_place(place)
     query = _build_overpass_query(filters, bbox)
     data = _http_post_json(OVERPASS_URL, query)
 
@@ -300,6 +359,54 @@ def fetch_osm_pois(place: str, category: str) -> list[PoiRecord]:
 
     pois.sort(key=lambda record: record.name.lower())
     return pois
+
+
+def fetch_osm_pois(place: str, category: str) -> list[PoiRecord]:
+    """Belirtilen konumda OSM POI kayıtlarını getirir."""
+    category_key = _normalize_category(category)
+    bbox = geocode_place(place)
+    return _fetch_osm_pois_in_bbox(category_key, bbox)
+
+
+def fetch_pois_within_mahalle(
+    mahalle: str,
+    category: str,
+    source: Optional[str] = None,
+) -> tuple[list[PoiRecord], dict[str, Any]]:
+    """Mahalle sınırı içinde kalan POI kayıtlarını getirir."""
+    from shapely.geometry import Point, shape
+
+    from mahalle_manager import fetch_mahalle_boundary
+
+    config = get_poi_config()
+    src = (source or config.default_source).strip().lower()
+    if src != "osm":
+        raise POIError(f"Mahalle POI araması şimdilik yalnızca OSM kaynağını destekler (verilen: {src}).")
+
+    category_key = _normalize_category(category)
+    boundary = fetch_mahalle_boundary(mahalle)
+    feature = boundary["geojson"]["features"][0]
+    polygon = shape(feature["geometry"])
+    minx, miny, maxx, maxy = polygon.bounds
+    bbox = {
+        "place": boundary.get("mahalle") or mahalle,
+        "display_name": boundary.get("label") or mahalle,
+        "lat": polygon.centroid.y,
+        "lon": polygon.centroid.x,
+        "south": miny,
+        "north": maxy,
+        "west": minx,
+        "east": maxx,
+    }
+
+    candidates = _fetch_osm_pois_in_bbox(category_key, bbox)
+    filtered: list[PoiRecord] = []
+    for poi in candidates:
+        point = Point(poi.longitude, poi.latitude)
+        if polygon.contains(point) or polygon.touches(point):
+            filtered.append(poi)
+
+    return filtered, boundary
 
 
 def _way_to_road(element: dict[str, Any]) -> Optional[RoadRecord]:
@@ -504,6 +611,9 @@ def pois_to_map_preview(
     category: str,
     source: str,
     limit: int = 500,
+    *,
+    extra_layers: Optional[list[dict[str, Any]]] = None,
+    analysis_label: Optional[str] = None,
 ) -> dict[str, Any]:
     """POI listesini harita önizlemesi formatına dönüştürür."""
     limit = min(max(1, limit), 2000)
@@ -522,23 +632,32 @@ def pois_to_map_preview(
                 "properties": {
                     "ad": poi.name,
                     "label": poi.address or cat_label,
+                    "kategori": cat_label,
+                    "adres": poi.address or "",
                 },
             }
         )
+
+    layers: list[dict[str, Any]] = []
+    if extra_layers:
+        layers.extend(extra_layers)
+
+    layers.append(
+        {
+            "id": "poi_results",
+            "name": cat_label,
+            "style": "results",
+            "geojson": {"type": "FeatureCollection", "features": features},
+            "cluster": len(shown) >= 15,
+        }
+    )
 
     return {
         "title": f"{place} — {cat_label} ({source.upper()})",
         "matched_count": len(pois),
         "map_feature_count": len(shown),
-        "analysis": {"label": f"{source.upper()} POI araması · {cat_label}"},
-        "layers": [
-            {
-                "id": "poi_results",
-                "name": cat_label,
-                "style": "results",
-                "geojson": {"type": "FeatureCollection", "features": features},
-            }
-        ],
+        "analysis": {"label": analysis_label or f"{source.upper()} POI araması · {cat_label}"},
+        "layers": layers,
     }
 
 
@@ -640,6 +759,13 @@ MELIKGZI_MAHALLE_ALIASES: dict[str, str] = {
     "hunat": "Hunat",
     "hunat mahallesi": "Hunat",
     "hunat mah": "Hunat",
+    "kazimkarabekir": "Kazımkarabekir",
+    "kazim karabekir": "Kazımkarabekir",
+}
+
+# Nominatim'de farklı yazılan mahalle adları
+MAHALLE_NOMINATIM_LABELS: dict[str, str] = {
+    "Kazımkarabekir": "Kazım Karabekir Mahallesi, Melikgazi, Kayseri",
 }
 
 MAP_POINT_KEYWORDS = (
@@ -689,6 +815,8 @@ def _normalize_lookup(text: str) -> str:
 
 
 def _melikgazi_mahalle_label(mahalle: str) -> str:
+    if mahalle in MAHALLE_NOMINATIM_LABELS:
+        return MAHALLE_NOMINATIM_LABELS[mahalle]
     return f"{mahalle} Mahallesi, Melikgazi, Kayseri"
 
 
@@ -745,14 +873,19 @@ def _place_looks_invalid(place: str) -> bool:
     return any(word in lowered for word in PLACE_GARBAGE_WORDS)
 
 
-def build_map_point_preview(place: str, label: str = "Nokta") -> dict[str, Any]:
+def build_map_point_preview(
+    place: str,
+    label: str = "Nokta",
+    *,
+    focus_zoom: Optional[int] = None,
+) -> dict[str, Any]:
     """Tek noktalı harita önizlemesi üretir."""
     geo = geocode_place(place)
     lat, lon = geo["lat"], geo["lon"]
     display = geo.get("display_name") or place
     title_label = label or display.split(",")[0]
 
-    return {
+    preview: dict[str, Any] = {
         "title": f"{title_label} — {display}",
         "matched_count": 1,
         "map_feature_count": 1,
@@ -775,6 +908,84 @@ def build_map_point_preview(place: str, label: str = "Nokta") -> dict[str, Any]:
             }
         ],
     }
+    if focus_zoom:
+        preview["focus"] = {"lat": lat, "lon": lon, "zoom": focus_zoom}
+    return preview
+
+
+PLACE_NAV_KEYWORDS = (
+    "yaklas",
+    "yaklaş",
+    " git",
+    "zoom",
+    "odaklan",
+    "konumuna git",
+    "uzerine git",
+    "üzerine git",
+    "haritada bul",
+    "haritaya git",
+    "haritada ac",
+    "haritada aç",
+    "haritada goster",
+    "haritada göster",
+    "haritada yaklas",
+    "haritada yaklaş",
+)
+
+
+def _normalize_nav_text(text: str) -> str:
+    return (
+        text.lower()
+        .replace("ı", "i")
+        .replace("ğ", "g")
+        .replace("ü", "u")
+        .replace("ö", "o")
+        .replace("ş", "s")
+        .replace("ç", "c")
+    )
+
+
+def _clean_place_nav_name(raw: str) -> Optional[str]:
+    name = raw.strip(" ,.;'\"-")
+    name = re.sub(r"^(?:haritada|haritaya)\s+", "", name, flags=re.IGNORECASE).strip()
+    if len(name) < 3 or _place_looks_invalid(name):
+        return None
+    if "," not in name and "kayseri" not in _normalize_nav_text(name):
+        return f"{name}, Kayseri"
+    return name
+
+
+def extract_place_from_nav_text(text: str) -> Optional[str]:
+    """Yaklaş/git/zoom komutlarından yer adını çıkarır."""
+    cleaned = text.strip()
+    patterns = [
+        r"haritada\s+(.+?)\s*(?:'?(?:ne|na|yi|yi|nu|nü)\s+)?(?:yaklas|yaklaş|git|goster|göster|bul|ac|aç|zoom|odaklan)",
+        r"^(.+?)\s*(?:'?(?:ne|na|yi|yi|nu|nü)\s+)?(?:yaklas|yaklaş|git|zoom|odaklan|konumuna\s+git|uzerine\s+git|üzerine\s+git)",
+        r"(?:yaklas|yaklaş|git|zoom|odaklan|odaklanma)\s+(?:haritada\s+)?(.+)$",
+        r"haritada\s+(.+?)\s*(?:'?(?:yi|yı|nu|nü)\s+)?(?:goster|göster|isaretle|işaretle|bul)",
+    ]
+    for pattern in patterns:
+        match = re.search(pattern, cleaned, flags=re.IGNORECASE)
+        if not match:
+            continue
+        place = _clean_place_nav_name(match.group(1))
+        if place:
+            return place
+    return None
+
+
+def parse_place_nav_intent(text: str) -> Optional[dict[str, Any]]:
+    """Haritada bir yere yaklaşma/odaklanma niyetini çıkarır."""
+    norm = _normalize_nav_text(text)
+    if not any(keyword in norm for keyword in PLACE_NAV_KEYWORDS):
+        return None
+
+    place = extract_place_from_nav_text(text)
+    if not place:
+        return None
+
+    short_label = place.split(",")[0].strip()
+    return {"place": place, "label": short_label}
 
 
 def parse_map_point_intent(text: str) -> Optional[dict[str, Any]]:
@@ -829,7 +1040,7 @@ def parse_map_point_intent(text: str) -> Optional[dict[str, Any]]:
 def parse_place_from_text(text: str, category: Optional[str] = None) -> Optional[str]:
     """Metinden konum/yer adı tahmin eder."""
     cleaned = text.strip()
-    if not cleaned:
+    if not cleaned or looks_like_question_answer(cleaned):
         return None
 
     if category:
@@ -873,9 +1084,238 @@ def parse_place_from_text(text: str, category: Optional[str] = None) -> Optional
     return None
 
 
+NEAREST_POI_PATTERN = re.compile(
+    r"en\s+yak[iı]n(?:\s+(\d+))?",
+    flags=re.IGNORECASE,
+)
+
+NEAREST_POI_ACTIONS = (
+    "goster",
+    "göster",
+    "bul",
+    "getir",
+    "listele",
+    "gosterir",
+    "gösterir",
+    "yaz",
+    "soyle",
+    "söyle",
+)
+
+
+def _bbox_around_point(lat: float, lon: float, radius_m: float) -> dict[str, Any]:
+    lat_delta = radius_m / 111_320.0
+    lon_delta = radius_m / (111_320.0 * max(math.cos(math.radians(lat)), 0.2))
+    return {
+        "lat": lat,
+        "lon": lon,
+        "south": lat - lat_delta,
+        "north": lat + lat_delta,
+        "west": lon - lon_delta,
+        "east": lon + lon_delta,
+    }
+
+
+def _poi_distance_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    ref = gpd.GeoDataFrame(geometry=[Point(lon1, lat1)], crs="EPSG:4326").to_crs("EPSG:32636")
+    tgt = gpd.GeoDataFrame(geometry=[Point(lon2, lat2)], crs="EPSG:4326").to_crs("EPSG:32636")
+    return float(ref.geometry.iloc[0].distance(tgt.geometry.iloc[0]))
+
+
+def _clean_reference_place(raw: str) -> str:
+    name = raw.strip(" ,.;'\"-")
+    if len(name) < 3:
+        return ""
+    if "kayseri" not in _normalize_nav_text(name):
+        return f"{name}, Kayseri"
+    return name
+
+
+def _extract_nearest_poi_parts(text: str) -> Optional[tuple[str, str, int]]:
+    """Referans yer, kategori ve adet çıkarır."""
+    cleaned = text.strip()
+    count = 1
+    count_match = NEAREST_POI_PATTERN.search(cleaned)
+    if count_match and count_match.group(1):
+        count = max(1, min(int(count_match.group(1)), 20))
+
+    patterns = [
+        r"^(.+?)\s*(?:'?(?:ye|ya|e|a|ne|na)\s+)?en\s+yak[iı]n(?:\s+\d+)?\s+(.+?)(?:'?(?:yi|yı|yu|yü|nu|nü)\s+)?(?:"
+        + "|".join(NEAREST_POI_ACTIONS)
+        + r")?\s*$",
+        r"^en\s+yak[iı]n(?:\s+(\d+))?\s+(.+?)\s+(.+?)(?:'?(?:yi|yı|yu|yü|nu|nü)\s+)?(?:"
+        + "|".join(NEAREST_POI_ACTIONS)
+        + r")?\s*$",
+        r"^(.+?)\s+yakin(?:indaki|ında|inda)?\s+(.+?)(?:'?(?:yi|yı|yu|yü|nu|nü)\s+)?(?:"
+        + "|".join(NEAREST_POI_ACTIONS)
+        + r")?\s*$",
+    ]
+
+    for index, pattern in enumerate(patterns):
+        match = re.search(pattern, cleaned, flags=re.IGNORECASE)
+        if not match:
+            continue
+        if index == 1:
+            category_raw = match.group(2).strip(" ,.;'\"-")
+            reference_raw = match.group(3).strip(" ,.;'\"-")
+        else:
+            reference_raw = match.group(1).strip(" ,.;'\"-")
+            category_raw = match.group(2).strip(" ,.;'\"-")
+
+        category = parse_category_from_text(category_raw)
+        reference = _clean_reference_place(reference_raw)
+        if category and reference:
+            return reference, category, count
+
+    return None
+
+
+def parse_nearest_poi_intent(text: str) -> Optional[dict[str, Any]]:
+    """'X'e en yakın Y' POI arama niyetini çıkarır."""
+    norm = _normalize_nav_text(text)
+    if "en yakin" not in norm and "yakinindaki" not in norm and "yakininda" not in norm:
+        return None
+
+    parts = _extract_nearest_poi_parts(text)
+    if not parts:
+        return None
+
+    reference_place, category, count = parts
+    config = get_poi_config()
+    return {
+        "reference_place": reference_place,
+        "category": category,
+        "count": count,
+        "source": config.default_source,
+    }
+
+
+def fetch_nearest_pois(
+    reference_place: str,
+    category: str,
+    *,
+    count: int = 1,
+    radius_m: float = 2500,
+    source: Optional[str] = None,
+) -> tuple[dict[str, Any], list[tuple[PoiRecord, float]]]:
+    """Referans noktaya en yakın POI kayıtlarını döner."""
+    config = get_poi_config()
+    src = (source or config.default_source).strip().lower()
+    if src != "osm":
+        raise POIError(f"En yakın POI araması şimdilik yalnızca OSM kaynağını destekler (verilen: {src}).")
+
+    geo = geocode_place(reference_place)
+    bbox = _bbox_around_point(geo["lat"], geo["lon"], radius_m)
+    category_key = _normalize_category(category)
+    pois = _fetch_osm_pois_in_bbox(category_key, bbox)
+    if not pois:
+        cat_label = CATEGORY_LABELS.get(category_key, category_key)
+        raise POIError(
+            f"{reference_place} çevresinde ({int(radius_m)} m) '{cat_label}' bulunamadı."
+        )
+
+    ref_lat, ref_lon = geo["lat"], geo["lon"]
+    ranked = [
+        (poi, _poi_distance_m(ref_lat, ref_lon, poi.latitude, poi.longitude))
+        for poi in pois
+    ]
+    ranked.sort(key=lambda item: item[1])
+    return geo, ranked[: max(1, min(count, 20))]
+
+
+def build_nearest_poi_map_preview(
+    reference_geo: dict[str, Any],
+    reference_label: str,
+    ranked: list[tuple[PoiRecord, float]],
+    category: str,
+    source: str,
+) -> dict[str, Any]:
+    """Referans + en yakın POI harita önizlemesi."""
+    cat_label = CATEGORY_LABELS.get(category, category)
+    ref_lon, ref_lat = reference_geo["lon"], reference_geo["lat"]
+    ref_layer = {
+        "id": "reference",
+        "name": reference_label,
+        "style": "reference",
+        "geojson": {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "geometry": {"type": "Point", "coordinates": [ref_lon, ref_lat]},
+                    "properties": {
+                        "ad": reference_label,
+                        "label": reference_geo.get("display_name") or reference_label,
+                    },
+                }
+            ],
+        },
+    }
+
+    pois = [poi for poi, _distance in ranked]
+    nearest = ranked[0]
+    preview = pois_to_map_preview(
+        pois,
+        reference_label,
+        category,
+        source,
+        limit=max(len(pois), 1),
+        extra_layers=[ref_layer],
+        analysis_label=f"En yakın {cat_label} · {reference_label}",
+    )
+    preview["focus"] = {
+        "lat": nearest[0].latitude,
+        "lon": nearest[0].longitude,
+        "zoom": 17,
+    }
+    return preview
+
+
+def parse_mahalle_poi_intent(text: str) -> Optional[dict[str, Any]]:
+    """Mahalle sınırı + POI kategorisi birleşik arama niyetini çıkarır."""
+    if parse_poi_lookup_intent(text):
+        return None
+    if parse_nearest_poi_intent(text):
+        return None
+
+    mahalle_label = match_melikgazi_mahalle(text)
+    if not mahalle_label:
+        return None
+
+    category = parse_category_from_text(text)
+    if not category:
+        return None
+
+    lowered = text.lower()
+    config = get_poi_config()
+    wants_import = any(keyword in lowered for keyword in POI_IMPORT_KEYWORDS)
+    short_name = mahalle_label.split(",")[0].replace(" Mahallesi", "").strip()
+
+    return {
+        "mahalle": short_name,
+        "category": category,
+        "import": wants_import,
+        "source": config.default_source,
+    }
+
+
+def looks_like_question_answer(text: str) -> bool:
+    lowered = text.lower()
+    return "[soru:" in lowered or "seçilen:" in lowered or "secilen:" in lowered
+
+
 def parse_poi_intent(text: str) -> Optional[dict[str, Any]]:
     """Metinden POI arama/aktarma niyetini çıkarır."""
+    if looks_like_question_answer(text):
+        return None
+
     if parse_poi_lookup_intent(text):
+        return None
+
+    if parse_nearest_poi_intent(text):
+        return None
+
+    if parse_mahalle_poi_intent(text):
         return None
 
     lowered = text.lower()
@@ -942,6 +1382,9 @@ POI_LOOKUP_KEYWORDS = (
     "göster bana",
     "goster bana",
     "konumunu",
+    "yaklaş",
+    "yaklas",
+    "odaklan",
 )
 
 
@@ -950,8 +1393,8 @@ def extract_poi_name_from_lookup(text: str) -> Optional[str]:
     cleaned = text.strip()
     patterns = [
         r"^[\"']([^\"']+)[\"']",
-        r"^([\w\-']+?)\s+(?:nerede|konumu|konumunu|tam\s+olarak|listedeki|bu\s+listede|haritada)",
-        r"^(?:bu|şu|listedeki)\s+([\w\-']{3,})",
+        r"^(.+?)\s+(?:nerede|konumu|konumunu|yaklas|yaklaş|odaklan|tam\s+olarak|listedeki|bu\s+listede|haritada)",
+        r"^(?:bu|şu|listedeki)\s+(.{3,80})",
     ]
     skip = {"bu", "su", "listedeki", "haritada", "market", "eczane", "kafe", "bufe", "büfe", "restoran"}
 

@@ -3,7 +3,7 @@
 import json
 from typing import Optional
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, model_validator
@@ -13,13 +13,34 @@ from chat_manager import (
     confirm_schema,
     create_session,
     get_session,
+    confirm_append_with_mapping,
+    confirm_excel_columns,
+    confirm_excel_coordinates,
     process_excel_upload,
     publish_session_schema,
     send_message,
 )
+from commands_manager import list_saved_commands
+from session_store import (
+    list_saved_sessions,
+    restore_latest_session,
+    restore_session_from_disk,
+    save_session_to_disk,
+    session_resume_payload,
+)
 from excel_manager import ExcelImportError
+from report_manager import ReportError, build_preview_report_pdf
+from mahalle_manager import build_local_geojson_file, list_local_mahalle_names
 from db_manager import DatabaseError
 from filter_manager import preview_min_length_filter, publish_min_length_filter
+from gis_ops_manager import (
+    GisOpsError,
+    export_layer_geojson,
+    get_field_breakdown,
+    get_layer_operational_summary,
+    list_gis_capabilities,
+    run_data_quality_check,
+)
 from spatial_manager import SpatialError, execute_spatial_analysis, execute_spatial_map, list_spatial_capabilities
 from gis_manager import (
     GISError,
@@ -76,6 +97,44 @@ class ConfirmRequest(BaseModel):
 
 class PublishRequest(BaseModel):
     publish_mode: str = Field(..., pattern="^(arcgis|postgis)$")
+
+
+class AppendConfirmRequest(BaseModel):
+    item_id: str = Field(..., min_length=1)
+    field_mapping: dict[str, str] = Field(default_factory=dict)
+    layer_index: int = Field(default=0, ge=0)
+
+
+class ExcelCoordinateRequest(BaseModel):
+    lat_column: str = Field(..., min_length=1)
+    lon_column: str = Field(..., min_length=1)
+    source_epsg: Optional[int] = None
+
+
+class ExcelColumnMappingItem(BaseModel):
+    source: str = Field(..., min_length=1)
+    field_name: str = Field(..., min_length=1)
+    alias: str = ""
+    include: bool = True
+    role: str = "attribute"
+
+
+class ExcelColumnRequest(BaseModel):
+    columns: list[ExcelColumnMappingItem] = Field(..., min_length=1)
+    label_column: Optional[str] = None
+    lat_column: Optional[str] = None
+    lon_column: Optional[str] = None
+    source_epsg: Optional[int] = None
+
+
+class ReportPreviewRequest(BaseModel):
+    title: str = Field(..., min_length=1)
+    subtitle: Optional[str] = None
+    analysis_label: Optional[str] = None
+    columns: list[str] = Field(default_factory=list)
+    rows: list[dict] = Field(default_factory=list)
+    stats: Optional[dict] = None
+    map_note: Optional[str] = None
 
 
 class LayerQueryRequest(BaseModel):
@@ -208,6 +267,37 @@ def new_session():
     }
 
 
+@app.get("/api/sessions/saved")
+def saved_sessions():
+    return {"sessions": list_saved_sessions()}
+
+
+@app.post("/api/sessions/{session_id}/persist")
+def persist_session(session_id: str):
+    try:
+        return save_session_to_disk(session_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/sessions/resume/latest")
+def resume_latest_saved_session():
+    try:
+        session = restore_latest_session()
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return session_resume_payload(session)
+
+
+@app.post("/api/sessions/resume/{session_id}")
+def resume_saved_session(session_id: str):
+    try:
+        session = restore_session_from_disk(session_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return session_resume_payload(session)
+
+
 @app.get("/api/sessions/{session_id}")
 def session_info(session_id: str):
     try:
@@ -309,6 +399,23 @@ def portal_layer_field_update(item_id: str, body: LayerFieldUpdateRequest):
         )
     except GISError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/mahalleler")
+def get_mahalleler():
+    return {
+        "local_count": len(list_local_mahalle_names()),
+        "mahalleler": list_local_mahalle_names(),
+        "geojson_path": "data/melikgazi_mahalleler.geojson",
+    }
+
+
+@app.post("/api/mahalleler/build")
+def post_build_mahalleler(only_missing: bool = True):
+    try:
+        return build_local_geojson_file(only_missing=only_missing)
+    except POIError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @app.get("/api/poi/categories")
@@ -440,6 +547,79 @@ def spatial_capabilities():
     return list_spatial_capabilities()
 
 
+@app.get("/api/gis/capabilities")
+def gis_capabilities():
+    return list_gis_capabilities()
+
+
+@app.get("/api/commands/saved")
+def saved_commands():
+    return {"commands": list_saved_commands()}
+
+
+@app.post("/api/reports/preview-pdf")
+def preview_report_pdf(body: ReportPreviewRequest):
+    try:
+        pdf_bytes = build_preview_report_pdf(
+            title=body.title,
+            subtitle=body.subtitle,
+            analysis_label=body.analysis_label,
+            columns=body.columns,
+            rows=body.rows,
+            stats=body.stats,
+            map_note=body.map_note,
+        )
+    except ReportError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    safe_name = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in body.title[:40])
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{safe_name or "rapor"}.pdf"'},
+    )
+
+
+@app.get("/api/portal/items/{item_id}/summary")
+def portal_layer_summary(item_id: str, layer: int = 0):
+    try:
+        return get_layer_operational_summary(item_id, layer)
+    except GisOpsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except GISError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.get("/api/portal/items/{item_id}/quality")
+def portal_data_quality(item_id: str, layer: int = 0):
+    try:
+        return run_data_quality_check(item_id, layer)
+    except GisOpsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except GISError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.get("/api/portal/items/{item_id}/fields/{field_name}/breakdown")
+def portal_field_breakdown(item_id: str, field_name: str, layer: int = 0, limit: int = 20):
+    try:
+        return get_field_breakdown(item_id, field_name, layer, limit=limit)
+    except GisOpsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except GISError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.get("/api/portal/items/{item_id}/export")
+def portal_layer_export(item_id: str, layer: int = 0, where: str = "1=1"):
+    try:
+        return export_layer_geojson(item_id, layer, where=where)
+    except GisOpsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except GISError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
 @app.post("/api/portal/items/{item_id}/spatial-analyze")
 def portal_spatial_analyze(item_id: str, body: SpatialAnalysisRequest):
     spatial_params = body.model_dump(exclude_none=True)
@@ -493,10 +673,10 @@ def post_answer(session_id: str, body: AnswerRequest):
 def post_confirm(session_id: str, body: ConfirmRequest):
     try:
         if body.action == "approve":
-            if body.publish_mode in ("arcgis", "postgis"):
+            if body.publish_mode in ("arcgis", "postgis", "append"):
                 return confirm_schema(session_id, "approve", publish_mode=body.publish_mode)
             selected = body.revision_note or ""
-            if selected in ("arcgis", "postgis"):
+            if selected in ("arcgis", "postgis", "append"):
                 return confirm_schema(session_id, "approve", publish_mode=selected)
             raise HTTPException(status_code=400, detail="approve için publish_mode gerekli")
 
@@ -508,15 +688,78 @@ def post_confirm(session_id: str, body: ConfirmRequest):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/sessions/{session_id}/excel/coordinates")
+def post_excel_coordinates(session_id: str, body: ExcelCoordinateRequest):
+    try:
+        return confirm_excel_coordinates(
+            session_id,
+            body.lat_column,
+            body.lon_column,
+            source_epsg=body.source_epsg,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ExcelImportError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/sessions/{session_id}/excel/columns")
+def post_excel_columns(session_id: str, body: ExcelColumnRequest):
+    try:
+        return confirm_excel_columns(
+            session_id,
+            [item.model_dump() for item in body.columns],
+            label_column=body.label_column,
+            lat_column=body.lat_column,
+            lon_column=body.lon_column,
+            source_epsg=body.source_epsg,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ExcelImportError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/sessions/{session_id}/excel")
-async def post_excel_upload(session_id: str, file: UploadFile = File(...)):
+async def post_excel_upload(
+    session_id: str,
+    file: UploadFile = File(...),
+    lat_column: Optional[str] = Form(None),
+    lon_column: Optional[str] = Form(None),
+    source_epsg: Optional[int] = Form(None),
+):
     try:
         data = await file.read()
-        return process_excel_upload(session_id, data, file.filename or "veri.xlsx")
+        name = file.filename or "veri.xlsx"
+        return process_excel_upload(
+            session_id,
+            data,
+            name,
+            lat_column=lat_column,
+            lon_column=lon_column,
+            source_epsg=source_epsg,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ExcelImportError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/sessions/{session_id}/append/confirm")
+def post_append_confirm(session_id: str, body: AppendConfirmRequest):
+    try:
+        return confirm_append_with_mapping(
+            session_id,
+            body.item_id,
+            body.field_mapping,
+            layer_index=body.layer_index,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ExcelImportError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except GISError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @app.post("/api/sessions/{session_id}/publish")
