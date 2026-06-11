@@ -19,9 +19,12 @@ function getProjectRoot() {
 
 function getPythonPath() {
   const root = getProjectRoot();
-  const venvPython = path.join(root, ".venv", "bin", "python3");
   const fs = require("fs");
-  return fs.existsSync(venvPython) ? venvPython : "python3";
+  const venvWin = path.join(root, ".venv", "Scripts", "python.exe");
+  const venvUnix = path.join(root, ".venv", "bin", "python3");
+  if (fs.existsSync(venvWin)) return venvWin;
+  if (fs.existsSync(venvUnix)) return venvUnix;
+  return process.platform === "win32" ? "python" : "python3";
 }
 
 function startApiServer() {

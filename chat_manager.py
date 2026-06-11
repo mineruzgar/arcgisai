@@ -97,7 +97,7 @@ from gis_ops_manager import (
     parse_gis_ops_intent,
     run_data_quality_check,
 )
-from llm_manager import SchemaValidationError, _validate_schema
+from llm_manager import VALID_GEOMETRY_TYPES, SchemaValidationError, _validate_schema
 
 CHAT_SYSTEM_PROMPT = """Sen deneyimli bir GIS UZMANI ve GIS OPERATÖRÜ asistanısın.
 ArcGIS Enterprise portalında uzman gibi analiz yapar, operatör gibi günlük işleri yürütürsün.
@@ -1670,6 +1670,45 @@ def _store_poi_results(session: ChatSession, result: dict[str, Any]) -> None:
         session.last_poi_results = cache
 
 
+def _normalize_choice_key(value: str) -> str:
+    return (
+        value.strip()
+        .lower()
+        .replace("ı", "i")
+        .replace("ğ", "g")
+        .replace("ü", "u")
+        .replace("ö", "o")
+        .replace("ş", "s")
+        .replace("ç", "c")
+        .replace("-", "_")
+        .replace(" ", "_")
+    )
+
+
+_GEOMETRY_TYPE_CHOICES: dict[str, str] = {
+    "point": "esriGeometryPoint",
+    "nokta": "esriGeometryPoint",
+    "esrigeometrypoint": "esriGeometryPoint",
+    "polyline": "esriGeometryPolyline",
+    "line": "esriGeometryPolyline",
+    "cizgi": "esriGeometryPolyline",
+    "linestring": "esriGeometryPolyline",
+    "esrigeometrypolyline": "esriGeometryPolyline",
+    "polygon": "esriGeometryPolygon",
+    "poligon": "esriGeometryPolygon",
+    "alan": "esriGeometryPolygon",
+    "esrigeometrypolygon": "esriGeometryPolygon",
+}
+
+
+def _resolve_geometry_type_choice(selected: str) -> Optional[str]:
+    """Çoktan seçmeli geometri cevabını Esri geometry_type değerine çevirir."""
+    raw = selected.strip()
+    if raw in VALID_GEOMETRY_TYPES:
+        return raw
+    return _GEOMETRY_TYPE_CHOICES.get(_normalize_choice_key(raw))
+
+
 def _resolve_poi_category_choice(selected: str) -> Optional[str]:
     """Çoktan seçmeli kategori cevabını kanonik POI kategorisine çevirir."""
     category = parse_category_from_text(selected)
@@ -2708,6 +2747,11 @@ def send_message(session_id: str, user_text: str) -> dict[str, Any]:
         return _format_response(session, direct_poi)
 
     llm_response = _call_llm(_session_to_api_messages(session))
+    return _process_llm_response(session, llm_response)
+
+
+def _process_llm_response(session: ChatSession, llm_response: dict[str, Any]) -> dict[str, Any]:
+    """LLM JSON yanıtını işler, oturuma yazar ve istemciye döner."""
     response_type = llm_response.get("type", "message")
 
     if response_type == "portal_search":
@@ -3138,6 +3182,36 @@ def answer_question(session_id: str, question_id: str, selected_ids: list[str]) 
             ChatMessage(role="assistant", content=json.dumps(llm_response, ensure_ascii=False))
         )
         return _format_response(session, llm_response)
+
+    if question_id in {"geom_type", "geometry_type"} and selected_ids:
+        selected = selected_ids[0]
+        geom = _resolve_geometry_type_choice(selected)
+        label = f"{selected} ({geom})" if geom else selected
+        session.messages.append(
+            ChatMessage(role="user", content=f"[Soru: {question_id}] Seçilen: {label}")
+        )
+        if not geom:
+            llm_response = {
+                "type": "message",
+                "message": (
+                    f"Geçersiz geometri tipi: {selected}. "
+                    "Nokta, çizgi (polyline) veya poligon seçin."
+                ),
+            }
+            session.messages.append(
+                ChatMessage(role="assistant", content=json.dumps(llm_response, ensure_ascii=False))
+            )
+            return _format_response(session, llm_response)
+        llm_response = _call_llm(_session_to_api_messages(session))
+        return _process_llm_response(session, llm_response)
+
+    if selected_ids and session.phase == SessionPhase.CHATTING:
+        labels = ", ".join(selected_ids)
+        session.messages.append(
+            ChatMessage(role="user", content=f"[Soru: {question_id}] Seçilen: {labels}")
+        )
+        llm_response = _call_llm(_session_to_api_messages(session))
+        return _process_llm_response(session, llm_response)
 
     labels = ", ".join(selected_ids)
     session.messages.append(
