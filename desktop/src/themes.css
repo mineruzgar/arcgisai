@@ -3,6 +3,8 @@
    ══════════════════════════════════════════════════════════ */
 
 html[data-ui-theme="classic"] {
+  color-scheme: light;
+
   /* Marka renkleri: lacivert + beyaz */
   --brand-navy: #163d6b;
   --brand-navy-deep: #0c2848;
@@ -87,10 +89,189 @@ html[data-ui-theme="classic"] .geo-contour {
   stroke: var(--brand-navy);
   stroke-width: 1.2;
   stroke-dasharray: 8 14;
-  animation: geoContourFlow 18s linear infinite;
+  animation: none;
 }
 
-html[data-ui-theme="classic"] .geo-c1 { stroke-opacity: 0.22; animation-duration: 22s; }
+html[data-ui-theme="classic"] .geo-c1 { stroke-opacity: 0.18; }
+html[data-ui-theme="classic"] .geo-c2 { stroke-opacity: 0.14; }
+html[data-ui-theme="classic"] .geo-c3 { stroke-opacity: 0.1; }
+html[data-ui-theme="classic"] .geo-c4 { stroke-opacity: 0.08; }
+
+html[data-ui-theme="classic"] .geo-radar,
+html[data-ui-theme="classic"] .geo-pin,
+html[data-ui-theme="classic"] .geo-buffer {
+  display: none;
+}
+
+html[data-ui-theme="classic"] .geo-grid-layer {
+  opacity: 0.35;
+  animation: none;
+}
+
+html[data-ui-theme="classic"] .geo-compass-ring {
+  animation: none;
+}
+
+html[data-ui-theme="classic"] .geo-coord {
+  animation: none;
+  opacity: 0.38;
+}
+
+/* Marka logosu */
+.brand-mark {
+  display: none;
+  color: var(--brand-navy, #163d6b);
+}
+
+html[data-ui-theme="classic"] .brand-mark {
+  display: block;
+}
+
+html[data-ui-theme="classic"] .logo-core .logo-ring,
+html[data-ui-theme="classic"] .logo-core .logo-dot,
+html[data-ui-theme="classic"] .boot-logo .logo-ring,
+html[data-ui-theme="classic"] .boot-logo .logo-dot {
+  display: none;
+}
+
+html[data-ui-theme="classic"] .boot-logo .brand-mark {
+  color: var(--brand-white);
+  margin: 0 auto;
+}
+
+/* Skip link */
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  z-index: 10001;
+  padding: 10px 16px;
+  background: var(--brand-navy, #163d6b);
+  color: #fff;
+  font-weight: 600;
+  text-decoration: none;
+  border-radius: 0 0 8px 0;
+}
+
+.skip-link:focus {
+  left: 0;
+}
+
+/* İkon butonları */
+.btn-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  min-height: 36px;
+  touch-action: manipulation;
+}
+
+.btn-icon .icon {
+  display: block;
+  flex-shrink: 0;
+}
+
+html[data-ui-theme="classic"] .btn-icon:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+html[data-ui-theme="classic"] .btn:focus-visible,
+html[data-ui-theme="classic"] .option-btn:focus-visible,
+html[data-ui-theme="classic"] .cmd-palette-input:focus-visible {
+  outline: 2px solid var(--brand-navy);
+  outline-offset: 2px;
+}
+
+html[data-ui-theme="classic"] #messageInput:focus {
+  outline: none;
+}
+
+html[data-ui-theme="classic"] .context-picker {
+  background: var(--surface-elevated);
+  color: var(--text);
+  box-shadow: var(--classic-shadow-lg);
+}
+
+html[data-ui-theme="classic"] .context-picker-item.active .context-picker-item-title {
+  color: var(--brand-navy-deep);
+}
+
+html[data-ui-theme="classic"] .tel-value {
+  font-variant-numeric: tabular-nums;
+}
+
+html[data-ui-theme="classic"] .classic-title {
+  text-wrap: balance;
+}
+
+html[data-ui-theme="classic"] .schema-empty {
+  animation: none;
+}
+
+html[data-ui-theme="classic"] .schema-empty .empty-icon {
+  display: block;
+  margin: 0 auto 12px;
+  color: var(--brand-navy-mid);
+  animation: none;
+}
+
+html[data-ui-theme="classic"] .schema-empty p {
+  margin: 0;
+  line-height: 1.6;
+}
+
+html[data-ui-theme="classic"] .schema-empty-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 6px !important;
+}
+
+html[data-ui-theme="classic"] .chat-panel.hud-panel::after,
+html[data-ui-theme="classic"] .schema-panel.hud-panel::after {
+  display: none;
+}
+
+html[data-ui-theme="classic"] .input-prefix {
+  display: none;
+}
+
+html[data-ui-theme="classic"] .option-btn::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: var(--brand-navy-mid);
+  vertical-align: middle;
+}
+
+html[data-ui-theme="classic"] .panel-label::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.7);
+}
+
+html[data-ui-theme="classic"] .header::after {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-ui-theme="classic"] .geo-grid-layer,
+  html[data-ui-theme="classic"] .geo-contour,
+  html[data-ui-theme="classic"] .geo-compass-ring,
+  html[data-ui-theme="classic"] .geo-coord,
+  html[data-ui-theme="classic"] .status-dot,
+  html[data-ui-theme="classic"] .phase-badge.active,
+  html[data-ui-theme="classic"] .message {
+    animation: none !important;
+  }
+}
+
 html[data-ui-theme="classic"] .geo-c2 { stroke-opacity: 0.16; animation-duration: 28s; animation-direction: reverse; }
 html[data-ui-theme="classic"] .geo-c3 { stroke-opacity: 0.12; animation-duration: 32s; }
 html[data-ui-theme="classic"] .geo-c4 { stroke-opacity: 0.1; animation-duration: 26s; animation-direction: reverse; }
@@ -577,12 +758,20 @@ html[data-ui-theme="classic"] .system-mode-badge {
 
 html[data-ui-theme="classic"] .mode-pulse { animation: none; }
 
+html[data-ui-theme="classic"] .btn-icon.muted {
+  opacity: 0.45;
+}
+
+html[data-ui-theme="classic"] .btn-icon.muted .icon {
+  opacity: 0.7;
+}
+
 html[data-ui-theme="classic"] .btn-icon {
   border-radius: var(--radius-sm);
   background: rgba(255, 255, 255, 0.1);
   border-color: rgba(255, 255, 255, 0.22);
   color: rgba(247, 249, 252, 0.9);
-  transition: background var(--classic-transition), transform var(--classic-transition);
+  transition: background var(--classic-transition), border-color var(--classic-transition), color var(--classic-transition), transform var(--classic-transition);
 }
 
 html[data-ui-theme="classic"] .btn-icon:hover {
@@ -685,19 +874,88 @@ html[data-ui-theme="classic"] .schema-panel {
 }
 
 /* ── Sohbet ── */
-html[data-ui-theme="classic"] .chat-messages {
-  margin: 8px 12px 0;
-  padding: 16px 14px;
-  flex: 1;
+html[data-ui-theme="classic"] .chat-sidebar {
   background: var(--surface-inset);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-right-color: var(--border);
+}
+
+html[data-ui-theme="classic"] .recent-command-btn {
+  background: linear-gradient(135deg, #fff 0%, var(--surface-inset) 100%);
+  color: var(--text);
+  border-color: rgba(22, 61, 107, 0.16);
+  box-shadow: 0 1px 3px rgba(12, 40, 72, 0.08);
+}
+
+html[data-ui-theme="classic"] .recent-command-btn-1 {
+  border-left-color: var(--brand-navy-light);
+}
+
+html[data-ui-theme="classic"] .recent-command-btn-2 {
+  border-left-color: #2a6aab;
+}
+
+html[data-ui-theme="classic"] .recent-command-btn-3 {
+  border-left-color: #d97706;
+}
+
+html[data-ui-theme="classic"] .recent-command-btn-4 {
+  border-left-color: #16a34a;
+}
+
+html[data-ui-theme="classic"] .recent-command-btn:hover {
+  background: #fff;
+  color: var(--brand-navy-deep);
+  border-color: rgba(22, 61, 107, 0.28);
+  box-shadow: 0 2px 8px rgba(12, 40, 72, 0.1);
+}
+
+html[data-ui-theme="classic"] .chat-session-item:hover {
+  background: rgba(22, 61, 107, 0.08);
+  border-color: rgba(22, 61, 107, 0.18);
+}
+
+html[data-ui-theme="classic"] .chat-session-item.active {
+  background: rgba(22, 61, 107, 0.12);
+  border-color: rgba(22, 61, 107, 0.35);
+}
+
+html[data-ui-theme="classic"] .conversation-shell {
+  margin: 8px 12px 0;
+}
+
+html[data-ui-theme="classic"] .chat-messages {
+  margin: 0;
+  padding: 16px 14px 20px;
+  flex: 1;
+  background: transparent;
+  border: none;
+  border-radius: 0;
   scrollbar-color: var(--brand-navy-light) transparent;
+}
+
+html[data-ui-theme="classic"] .conversation-empty h2 {
+  color: var(--text);
+}
+
+html[data-ui-theme="classic"] .starter-chip {
+  background: var(--surface-inset);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+html[data-ui-theme="classic"] .chat-toolbar {
+  padding: 12px 16px 10px;
+  border-bottom-color: var(--border);
+}
+
+html[data-ui-theme="classic"] .chat-toolbar-title {
+  color: var(--text);
+  font-weight: 700;
 }
 
 html[data-ui-theme="classic"] .message {
   animation: classicMsgIn 0.35s ease;
-  max-width: 80%;
+  max-width: 100%;
 }
 
 @keyframes classicMsgIn {
@@ -712,33 +970,58 @@ html[data-ui-theme="classic"] .message-bubble {
   transition: box-shadow var(--classic-transition);
 }
 
+html[data-ui-theme="classic"] .message.assistant .message-bubble {
+  background: transparent;
+  border: none;
+  border-left: none;
+  padding: 4px 0;
+}
+
 html[data-ui-theme="classic"] .message.user .message-bubble {
   background: linear-gradient(180deg, #c8daf0 0%, var(--user-bg) 100%);
   border-color: rgba(22, 61, 107, 0.22);
   border-bottom-right-radius: 4px;
-}
-
-html[data-ui-theme="classic"] .message.assistant .message-bubble {
-  background: var(--assistant-bg);
-  border-color: var(--border);
-  border-left: 3px solid var(--brand-navy);
-  border-bottom-left-radius: 4px;
+  max-width: min(85%, 560px);
 }
 
 html[data-ui-theme="classic"] .message-label {
-  font-size: 10px;
-  font-weight: 700;
-  color: var(--brand-navy-mid);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+  display: none;
+}
+
+html[data-ui-theme="classic"] .chat-context-bar {
+  padding-top: 2px;
+}
+
+html[data-ui-theme="classic"] .context-chip {
+  background: var(--surface);
+  border-color: var(--border-bright);
+  color: var(--brand-navy);
+  border-radius: 999px;
+}
+
+html[data-ui-theme="classic"] .context-chip-datastore::before,
+html[data-ui-theme="classic"] .context-chip-layer::before {
+  color: var(--brand-navy);
 }
 
 html[data-ui-theme="classic"] .chat-input-area {
-  margin: 8px 12px 12px;
-  padding: 12px;
+  margin: 6px 12px 10px;
+  padding: 8px 10px;
   border: 1px solid var(--border);
   background: var(--surface-elevated);
   border-radius: var(--radius);
+  backdrop-filter: none;
+}
+
+html[data-ui-theme="classic"] .chat-composer {
+  background: var(--surface);
+  border-radius: var(--radius-sm);
+  box-shadow: inset 0 1px 2px rgba(12, 40, 72, 0.04);
+}
+
+html[data-ui-theme="classic"] .chat-composer:focus-within {
+  border-color: var(--brand-navy);
+  box-shadow: 0 0 0 3px var(--cyan-glow);
 }
 
 html[data-ui-theme="classic"] .input-prefix {
@@ -750,16 +1033,45 @@ html[data-ui-theme="classic"] .input-prefix {
 }
 
 html[data-ui-theme="classic"] #messageInput {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  background: transparent;
+  border: none;
+  border-radius: 0;
   font-size: 14px;
-  padding: 11px 13px;
+  padding: 7px 0;
 }
 
 html[data-ui-theme="classic"] #messageInput:focus {
+  border-color: transparent;
+  box-shadow: none;
+}
+
+html[data-ui-theme="classic"] .btn-composer-secondary {
+  background: var(--surface-elevated);
+  border-color: var(--border-bright);
+  color: var(--brand-navy);
+}
+
+html[data-ui-theme="classic"] .btn-composer-secondary:hover:not(:disabled) {
+  background: var(--accent-soft);
   border-color: var(--brand-navy);
-  box-shadow: 0 0 0 3px var(--cyan-glow);
+  color: var(--brand-navy);
+  box-shadow: none;
+}
+
+html[data-ui-theme="classic"] .btn-composer-primary {
+  background: linear-gradient(180deg, var(--brand-navy-mid) 0%, var(--brand-navy) 100%);
+  border-color: var(--brand-navy-deep);
+  color: var(--brand-white);
+  box-shadow: 0 2px 8px rgba(12, 40, 72, 0.2);
+}
+
+html[data-ui-theme="classic"] .btn-composer-primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, var(--brand-navy) 0%, var(--brand-navy-deep) 100%);
+  box-shadow: 0 4px 12px rgba(12, 40, 72, 0.28);
+}
+
+html[data-ui-theme="classic"] .btn-composer .btn-glow {
+  display: none;
 }
 
 html[data-ui-theme="classic"] .btn {

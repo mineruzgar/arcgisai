@@ -1,0 +1,322 @@
+{
+  "id": "b35463e9-54f5-4386-8637-7df80d13bc26",
+  "title": "alpaslan mahallesini göster",
+  "saved_at": "2026-06-16T22:45:08.206687+00:00",
+  "phase": "chatting",
+  "messages": [
+    {
+      "role": "user",
+      "content": "d:4"
+    },
+    {
+      "role": "assistant",
+      "content": "{\"type\": \"datastore_selected\", \"message\": \"Aktif datastore ayarlandı: vanegitim_ds_4fhqmq6ise3udgni\", \"datastore\": {\"path\": \"/enterpriseDatabases/vanegitim_ds_4fhqmq6ise3udgni\", \"name\": \"vanegitim_ds_4fhqmq6ise3udgni\", \"type\": \"egdb\", \"id\": \"ae70cd2ef83e49e4921a2ee2b6c27c54\", \"provider\": null, \"connection_type\": \"shared\", \"is_managed\": false, \"is_read_only\": null, \"total_ref_count\": 0, \"server_url\": \"https://cbsportal.shkbilisim.com/server/admin\", \"server_role\": null, \"configured\": true, \"connection_summary\": \"ENCRYPTED_PASSWORD_UTF8=***;ENCRYPTED_PASSWORD=***;SERVER=localhost;INSTANCE=sde:postgresql:localhost;DBCLIENT=postgresql;DB_CONNECTION_PROPERTIES=localhost;DATABASE=sdepost;USER=vanegitim;VERSION=sde.DEFAULT;AUTHENTICATION_MODE=DBMS\", \"display_name\": \"vanegitim\", \"label\": \"vanegitim (shared)\", \"index\": 4}, \"config\": {\"mode\": \"registered_db\", \"enabled\": true, \"datastore_name\": \"vanegitim_ds_4fhqmq6ise3udgni\", \"datastore_path\": \"/enterpriseDatabases/vanegitim_ds_4fhqmq6ise3udgni\", \"server_public_url\": null, \"server_folder\": null, \"db_server_host\": \"localhost\", \"schema_name\": \"public\", \"auto_register_datastore\": false}, \"picker\": {\"kind\": \"datastore\", \"prefix\": \"d:\", \"selection\": \"4\"}, \"context_hint\": \"Datastore seçildi. Katman tasarlayabilir veya şema onayında «Kayıtlı DB» ile yayınlayabilirsiniz. Başka datastore için: d:2 veya «vanegitim datastore'unu kullan».\"}"
+    },
+    {
+      "role": "user",
+      "content": "datastore un db bilgilerinin detayını verir misin"
+    },
+    {
+      "role": "assistant",
+      "content": "{\"type\": \"datastore_detail\", \"message\": \"Datastore bağlantı detayları getiriliyor\", \"datastore\": {\"name\": \"vanegitim_ds_4fhqmq6ise3udgni\", \"path\": \"/enterpriseDatabases/vanegitim_ds_4fhqmq6ise3udgni\", \"type\": \"egdb\", \"connection_type\": \"shared\", \"connection_summary\": \"ENCRYPTED_PASSWORD_UTF8=***;ENCRYPTED_PASSWORD=***;SERVER=localhost;INSTANCE=sde:postgresql:localhost;DBCLIENT=postgresql;DB_CONNECTION_PROPERTIES=localhost;DATABASE=sdepost;USER=vanegitim;VERSION=sde.DEFAULT;AUTHENTICATION_MODE=DBMS\", \"display_name\": \"vanegitim\", \"label\": \"vanegitim (shared)\", \"is_managed\": false, \"configured\": true, \"server_url\": \"https://cbsportal.shkbilisim.com/server/admin\", \"connection_properties\": {\"server\": \"localhost\", \"instance\": \"sde:postgresql:localhost\", \"database\": \"sdepost\", \"user\": \"vanegitim\", \"version\": \"sde.DEFAULT\", \"authentication_mode\": \"DBMS\"}}}"
+    },
+    {
+      "role": "user",
+      "content": "@vanegitim"
+    },
+    {
+      "role": "assistant",
+      "content": "{\"type\": \"message\", \"message\": \"vanegitim datastore'u aktif. Yeni bir katman tasarlamak veya mevcut içeriği yönetmek için ne yapmak istersiniz?\"}"
+    },
+    {
+      "role": "user",
+      "content": "d:1"
+    },
+    {
+      "role": "assistant",
+      "content": "{\"type\": \"datastore_selected\", \"message\": \"Datastore seçildi: AGSDataStore_ds_c8bujzvi\", \"datastore\": {\"path\": \"/enterpriseDatabases/AGSDataStore_ds_c8bujzvi\", \"name\": \"AGSDataStore_ds_c8bujzvi\", \"type\": \"egdb\", \"id\": \"95be2da0-e45b-4394-8c51-6a818feb542e\", \"provider\": \"ArcGIS Data Store\", \"connection_type\": \"serverOnly\", \"is_managed\": true, \"is_read_only\": false, \"total_ref_count\": 0, \"server_url\": \"https://cbsportal.shkbilisim.com/server/admin\", \"server_role\": null, \"configured\": false, \"connection_summary\": \"ENCRYPTED_PASSWORD_UTF8=***;ENCRYPTED_PASSWORD=***;SERVER=VMI1093360.CONTABOSERVER.NET;INSTANCE=sde:postgresql:VMI1093360.CONTABOSERVER.NET,9876;DBCLIENT=postgresql;DB_CONNECTION_PROPERTIES=VMI1093360.CONTABOSERVER.NET,9876;DATABASE=db_o0iv2;USER=hsu_tvxzo;VERSION=sde.DEFAULT;AUTHENTICATION_MODE=DBMS\", \"display_name\": \"AGSDataStore_ds_c8bujzvi\", \"label\": \"AGSDataStore_ds_c8bujzvi (serverOnly)\", \"index\": 1}, \"config\": {\"mode\": \"registered_db\", \"enabled\": true, \"datastore_name\": \"AGSDataStore_ds_c8bujzvi\", \"datastore_path\": \"/enterpriseDatabases/AGSDataStore_ds_c8bujzvi\", \"server_public_url\": null, \"server_folder\": null, \"db_server_host\": \"localhost\", \"schema_name\": \"public\", \"auto_register_datastore\": false}, \"picker\": {\"kind\": \"datastore\", \"prefix\": \"d:\", \"selection\": \"1\"}, \"context_hint\": \"Katman tasarlayın · yayında «Kayıtlı DB» seçin · başka DS: d:2\", \"dialog_context\": {\"last_context_type\": \"datastores\", \"portal_count\": 0, \"datastore_count\": 4, \"active_datastore_name\": \"AGSDataStore_ds_c8bujzvi\", \"active_datastore_display_name\": \"AGSDataStore_ds_c8bujzvi\", \"active_layer_title\": null, \"active_layer_id\": null, \"active_layer\": null, \"active_datastore\": {\"path\": \"/enterpriseDatabases/AGSDataStore_ds_c8bujzvi\", \"name\": \"AGSDataStore_ds_c8bujzvi\", \"type\": \"egdb\", \"id\": \"95be2da0-e45b-4394-8c51-6a818feb542e\", \"provider\": \"ArcGIS Data Store\", \"connection_type\": \"serverOnly\", \"is_managed\": true, \"is_read_only\": false, \"total_ref_count\": 0, \"server_url\": \"https://cbsportal.shkbilisim.com/server/admin\", \"server_role\": null, \"configured\": false, \"connection_summary\": \"ENCRYPTED_PASSWORD_UTF8=***;ENCRYPTED_PASSWORD=***;SERVER=VMI1093360.CONTABOSERVER.NET;INSTANCE=sde:postgresql:VMI1093360.CONTABOSERVER.NET,9876;DBCLIENT=postgresql;DB_CONNECTION_PROPERTIES=VMI1093360.CONTABOSERVER.NET,9876;DATABASE=db_o0iv2;USER=hsu_tvxzo;VERSION=sde.DEFAULT;AUTHENTICATION_MODE=DBMS\", \"display_name\": \"AGSDataStore_ds_c8bujzvi\", \"label\": \"AGSDataStore_ds_c8bujzvi (serverOnly)\", \"index\": 1}}}"
+    },
+    {
+      "role": "user",
+      "content": "@AGSDataStore_ds_c8bujzvi"
+    },
+    {
+      "role": "assistant",
+      "content": "{\"type\": \"message\", \"message\": \"AGSDataStore_ds_c8bujzvi aktif. Yeni bir katman tasarlamak veya mevcut içeriği yönetmek için ne yapmak istersiniz?\"}"
+    },
+    {
+      "role": "user",
+      "content": "yeni katman tasarlamak istiyorum"
+    },
+    {
+      "role": "assistant",
+      "content": "{\"type\": \"question\", \"message\": \"Katman tasarımına başlıyoruz. Hangi geometri tipini kullanmak istersiniz?\", \"question\": {\"id\": \"geom_type\", \"text\": \"Geometri tipini seçin:\", \"options\": [{\"id\": \"point\", \"label\": \"Nokta (Point)\"}, {\"id\": \"polyline\", \"label\": \"Çizgi (Polyline)\"}, {\"id\": \"polygon\", \"label\": \"Alan (Polygon)\"}], \"allow_multiple\": false}}"
+    },
+    {
+      "role": "user",
+      "content": "[Soru: geom_type] Seçilen: polyline"
+    },
+    {
+      "role": "assistant",
+      "content": "{\"type\": \"datastore_selected\", \"message\": \"Datastore seçildi: AGSDataStore_ds_c8bujzvi\", \"datastore\": {\"path\": \"/enterpriseDatabases/AGSDataStore_ds_c8bujzvi\", \"name\": \"AGSDataStore_ds_c8bujzvi\", \"type\": \"egdb\", \"id\": \"95be2da0-e45b-4394-8c51-6a818feb542e\", \"provider\": \"ArcGIS Data Store\", \"connection_type\": \"serverOnly\", \"is_managed\": true, \"is_read_only\": false, \"total_ref_count\": 0, \"server_url\": \"https://cbsportal.shkbilisim.com/server/admin\", \"server_role\": null, \"configured\": false, \"connection_summary\": \"ENCRYPTED_PASSWORD_UTF8=***;ENCRYPTED_PASSWORD=***;SERVER=VMI1093360.CONTABOSERVER.NET;INSTANCE=sde:postgresql:VMI1093360.CONTABOSERVER.NET,9876;DBCLIENT=postgresql;DB_CONNECTION_PROPERTIES=VMI1093360.CONTABOSERVER.NET,9876;DATABASE=db_o0iv2;USER=hsu_tvxzo;VERSION=sde.DEFAULT;AUTHENTICATION_MODE=DBMS\", \"display_name\": \"AGSDataStore_ds_c8bujzvi\", \"label\": \"AGSDataStore_ds_c8bujzvi (serverOnly)\", \"index\": 1}, \"config\": {\"mode\": \"registered_db\", \"enabled\": true, \"datastore_name\": \"AGSDataStore_ds_c8bujzvi\", \"datastore_path\": \"/enterpriseDatabases/AGSDataStore_ds_c8bujzvi\", \"server_public_url\": null, \"server_folder\": null, \"db_server_host\": \"localhost\", \"schema_name\": \"public\", \"auto_register_datastore\": false}, \"context_hint\": \"Katman tasarlayın · yayında «Kayıtlı DB» seçin · başka DS: d:2\", \"dialog_context\": {\"last_context_type\": \"datastores\", \"portal_count\": 0, \"datastore_count\": 4, \"active_datastore_name\": \"AGSDataStore_ds_c8bujzvi\", \"active_datastore_display_name\": \"AGSDataStore_ds_c8bujzvi\", \"active_layer_title\": null, \"active_layer_id\": null, \"active_layer\": null, \"active_datastore\": {\"path\": \"/enterpriseDatabases/AGSDataStore_ds_c8bujzvi\", \"name\": \"AGSDataStore_ds_c8bujzvi\", \"type\": \"egdb\", \"id\": \"95be2da0-e45b-4394-8c51-6a818feb542e\", \"provider\": \"ArcGIS Data Store\", \"connection_type\": \"serverOnly\", \"is_managed\": true, \"is_read_only\": false, \"total_ref_count\": 0, \"server_url\": \"https://cbsportal.shkbilisim.com/server/admin\", \"server_role\": null, \"configured\": false, \"connection_summary\": \"ENCRYPTED_PASSWORD_UTF8=***;ENCRYPTED_PASSWORD=***;SERVER=VMI1093360.CONTABOSERVER.NET;INSTANCE=sde:postgresql:VMI1093360.CONTABOSERVER.NET,9876;DBCLIENT=postgresql;DB_CONNECTION_PROPERTIES=VMI1093360.CONTABOSERVER.NET,9876;DATABASE=db_o0iv2;USER=hsu_tvxzo;VERSION=sde.DEFAULT;AUTHENTICATION_MODE=DBMS\", \"display_name\": \"AGSDataStore_ds_c8bujzvi\", \"label\": \"AGSDataStore_ds_c8bujzvi (serverOnly)\", \"index\": 1}}}"
+    },
+    {
+      "role": "user",
+      "content": "@vanegitim"
+    },
+    {
+      "role": "assistant",
+      "content": "{\"type\": \"message\", \"message\": \"vanegitim datastore'u aktif. Yeni bir katman tasarlamak veya mevcut içeriği yönetmek için ne yapmak istersiniz?\"}"
+    },
+    {
+      "role": "user",
+      "content": "@vanegitim"
+    },
+    {
+      "role": "assistant",
+      "content": "{\"type\": \"message\", \"message\": \"vanegitim datastore'u aktif. Yeni bir katman tasarlamak veya mevcut içeriği yönetmek için ne yapmak istersiniz?\"}"
+    },
+    {
+      "role": "user",
+      "content": "yeni katman tasarlamak istiyorum"
+    },
+    {
+      "role": "assistant",
+      "content": "{\"type\": \"question\", \"message\": \"Katman tasarımına başlıyoruz. Hangi geometri tipini kullanmak istersiniz?\", \"question\": {\"id\": \"geom_type\", \"text\": \"Geometri tipini seçin:\", \"options\": [{\"id\": \"point\", \"label\": \"Nokta (Point)\"}, {\"id\": \"polyline\", \"label\": \"Çizgi (Polyline)\"}, {\"id\": \"polygon\", \"label\": \"Alan (Polygon)\"}], \"allow_multiple\": false}}"
+    },
+    {
+      "role": "user",
+      "content": "[Soru: geom_type] Seçilen: polyline"
+    },
+    {
+      "role": "assistant",
+      "content": "{\"type\": \"message\", \"message\": \"Listedeki katmanlardan biriyle eşleşmedi. Sıra numarası veya katman adı yazın.\"}"
+    },
+    {
+      "role": "user",
+      "content": "@AGSDataStore_ds_c8bujzvi"
+    },
+    {
+      "role": "assistant",
+      "content": "{\"type\": \"message\", \"message\": \"AGSDataStore_ds_c8bujzvi aktif. Yeni bir katman tasarlamak veya mevcut içeriği yönetmek için ne yapmak istersiniz?\"}"
+    },
+    {
+      "role": "user",
+      "content": "alpaslan mahallesini göster"
+    },
+    {
+      "role": "assistant",
+      "content": "{\"type\": \"message\", \"message\": \"Listedeki katmanlardan biriyle eşleşmedi. Sıra numarası veya katman adı yazın.\"}"
+    }
+  ],
+  "schema": null,
+  "publish_mode": null,
+  "excel_filename": null,
+  "excel_b64": null,
+  "excel_full_schema": null,
+  "last_excel_preview": null,
+  "last_layer_item_id": null,
+  "last_layer_item_title": null,
+  "last_portal_items": [
+    {
+      "id": "4a7be5632d6c44ffb396bae146b1372e",
+      "title": "hunat_binalari_osm",
+      "type": "Feature Service",
+      "owner": "samimarufoglu",
+      "created": "2026-06-09 22:40",
+      "modified": "2026-06-09 22:40",
+      "tags": [
+        "Shapefile"
+      ],
+      "url": "https://cbsportal.shkbilisim.com/portal/home/item.html?id=4a7be5632d6c44ffb396bae146b1372e",
+      "index": 1,
+      "label": "1. hunat_binalari_osm"
+    },
+    {
+      "id": "392032788d2443278077ef9d4b205799",
+      "title": "hunat_binalari",
+      "type": "Feature Service",
+      "owner": "samimarufoglu",
+      "created": "2026-06-09 22:27",
+      "modified": "2026-06-09 22:27",
+      "tags": [
+        "Shapefile"
+      ],
+      "url": "https://cbsportal.shkbilisim.com/portal/home/item.html?id=392032788d2443278077ef9d4b205799",
+      "index": 2,
+      "label": "2. hunat_binalari"
+    },
+    {
+      "id": "a536abd8bd5d4110b416f13618b5bcb0",
+      "title": "melikgazi_genel_aydinlatma",
+      "type": "Feature Service",
+      "owner": "samimarufoglu",
+      "created": "2026-06-09 15:43",
+      "modified": "2026-06-09 15:44",
+      "tags": [
+        "Shapefile"
+      ],
+      "url": "https://cbsportal.shkbilisim.com/portal/home/item.html?id=a536abd8bd5d4110b416f13618b5bcb0",
+      "index": 3,
+      "label": "3. melikgazi_genel_aydinlatma"
+    },
+    {
+      "id": "9bd3a0e7903646ff82b6be70bcbf277a",
+      "title": "nokta_katmani",
+      "type": "Feature Service",
+      "owner": "samimarufoglu",
+      "created": "2026-06-09 14:56",
+      "modified": "2026-06-09 14:56",
+      "tags": [],
+      "url": "https://cbsportal.shkbilisim.com/portal/home/item.html?id=9bd3a0e7903646ff82b6be70bcbf277a",
+      "index": 4,
+      "label": "4. nokta_katmani"
+    },
+    {
+      "id": "97d21fc6c9ba49019d94a9f83ced6b31",
+      "title": "yapilar",
+      "type": "Feature Service",
+      "owner": "samimarufoglu",
+      "created": "2026-06-09 09:26",
+      "modified": "2026-06-09 09:27",
+      "tags": [
+        "Shapefile"
+      ],
+      "url": "https://cbsportal.shkbilisim.com/portal/home/item.html?id=97d21fc6c9ba49019d94a9f83ced6b31",
+      "index": 5,
+      "label": "5. yapilar"
+    },
+    {
+      "id": "4aacd1e300364f2eb3529bd47378ef84",
+      "title": "yapilar",
+      "type": "Feature Service",
+      "owner": "samimarufoglu",
+      "created": "2026-06-09 08:55",
+      "modified": "2026-06-09 08:55",
+      "tags": [],
+      "url": "https://cbsportal.shkbilisim.com/portal/home/item.html?id=4aacd1e300364f2eb3529bd47378ef84",
+      "index": 6,
+      "label": "6. yapilar"
+    },
+    {
+      "id": "aaf492024c204731826781415c8563c0",
+      "title": "hunat_yollari",
+      "type": "Feature Service",
+      "owner": "samimarufoglu",
+      "created": "2026-06-08 22:37",
+      "modified": "2026-06-08 22:38",
+      "tags": [
+        "Shapefile"
+      ],
+      "url": "https://cbsportal.shkbilisim.com/portal/home/item.html?id=aaf492024c204731826781415c8563c0",
+      "index": 7,
+      "label": "7. hunat_yollari"
+    },
+    {
+      "id": "ede712f53c294067ba01e1012834844b",
+      "title": "kapali_alanlar",
+      "type": "Feature Service",
+      "owner": "samimarufoglu",
+      "created": "2026-06-08 00:36",
+      "modified": "2026-06-08 00:36",
+      "tags": [],
+      "url": "https://cbsportal.shkbilisim.com/portal/home/item.html?id=ede712f53c294067ba01e1012834844b",
+      "index": 8,
+      "label": "8. kapali_alanlar"
+    },
+    {
+      "id": "57bb03a72a874d449e626c0d54c71fc8",
+      "title": "test_nokta_katmani",
+      "type": "Feature Service",
+      "owner": "samimarufoglu",
+      "created": "2026-06-08 00:28",
+      "modified": "2026-06-08 00:28",
+      "tags": [],
+      "url": "https://cbsportal.shkbilisim.com/portal/home/item.html?id=57bb03a72a874d449e626c0d54c71fc8",
+      "index": 9,
+      "label": "9. test_nokta_katmani"
+    }
+  ],
+  "last_datastore_items": [
+    {
+      "path": "/enterpriseDatabases/AGSDataStore_ds_c8bujzvi",
+      "name": "AGSDataStore_ds_c8bujzvi",
+      "type": "egdb",
+      "id": "95be2da0-e45b-4394-8c51-6a818feb542e",
+      "provider": "ArcGIS Data Store",
+      "connection_type": "serverOnly",
+      "is_managed": true,
+      "is_read_only": false,
+      "total_ref_count": 0,
+      "server_url": "https://cbsportal.shkbilisim.com/server/admin",
+      "server_role": null,
+      "configured": false,
+      "connection_summary": "ENCRYPTED_PASSWORD_UTF8=***;ENCRYPTED_PASSWORD=***;SERVER=VMI1093360.CONTABOSERVER.NET;INSTANCE=sde:postgresql:VMI1093360.CONTABOSERVER.NET,9876;DBCLIENT=postgresql;DB_CONNECTION_PROPERTIES=VMI1093360.CONTABOSERVER.NET,9876;DATABASE=db_o0iv2;USER=hsu_tvxzo;VERSION=sde.DEFAULT;AUTHENTICATION_MODE=DBMS",
+      "display_name": "AGSDataStore_ds_c8bujzvi",
+      "label": "AGSDataStore_ds_c8bujzvi (serverOnly)",
+      "index": 1
+    },
+    {
+      "path": "/enterpriseDatabases/test_ds_rmrctfjpbjjktmcq",
+      "name": "test_ds_rmrctfjpbjjktmcq",
+      "type": "egdb",
+      "id": "ce8148e584ad40deabb2018d2819e1e4",
+      "provider": null,
+      "connection_type": "shared",
+      "is_managed": false,
+      "is_read_only": null,
+      "total_ref_count": 0,
+      "server_url": "https://cbsportal.shkbilisim.com/server/admin",
+      "server_role": null,
+      "configured": false,
+      "connection_summary": "ENCRYPTED_PASSWORD_UTF8=***;ENCRYPTED_PASSWORD=***;SERVER=localhost;INSTANCE=sde:postgresql:localhost;DBCLIENT=postgresql;DB_CONNECTION_PROPERTIES=localhost;DATABASE=sdepost;USER=test;VERSION=sde.DEFAULT;AUTHENTICATION_MODE=DBMS",
+      "display_name": "test",
+      "label": "test (shared)",
+      "index": 2
+    },
+    {
+      "path": "/enterpriseDatabases/tbb_ds_hqjejaq8am8iseye",
+      "name": "tbb_ds_hqjejaq8am8iseye",
+      "type": "egdb",
+      "id": "2181d952836948ed85200ecb9b8105e6",
+      "provider": null,
+      "connection_type": "shared",
+      "is_managed": false,
+      "is_read_only": null,
+      "total_ref_count": 0,
+      "server_url": "https://cbsportal.shkbilisim.com/server/admin",
+      "server_role": null,
+      "configured": false,
+      "connection_summary": "ENCRYPTED_PASSWORD_UTF8=***;ENCRYPTED_PASSWORD=***;SERVER=localhost;INSTANCE=sde:postgresql:localhost;DBCLIENT=postgresql;DB_CONNECTION_PROPERTIES=localhost;DATABASE=sdepost;USER=tbb;VERSION=sde.DEFAULT;AUTHENTICATION_MODE=DBMS",
+      "display_name": "tbb",
+      "label": "tbb (shared)",
+      "index": 3
+    },
+    {
+      "path": "/enterpriseDatabases/vanegitim_ds_4fhqmq6ise3udgni",
+      "name": "vanegitim_ds_4fhqmq6ise3udgni",
+      "type": "egdb",
+      "id": "ae70cd2ef83e49e4921a2ee2b6c27c54",
+      "provider": null,
+      "connection_type": "shared",
+      "is_managed": false,
+      "is_read_only": null,
+      "total_ref_count": 0,
+      "server_url": "https://cbsportal.shkbilisim.com/server/admin",
+      "server_role": null,
+      "configured": true,
+      "connection_summary": "ENCRYPTED_PASSWORD_UTF8=***;ENCRYPTED_PASSWORD=***;SERVER=localhost;INSTANCE=sde:postgresql:localhost;DBCLIENT=postgresql;DB_CONNECTION_PROPERTIES=localhost;DATABASE=sdepost;USER=vanegitim;VERSION=sde.DEFAULT;AUTHENTICATION_MODE=DBMS",
+      "display_name": "vanegitim",
+      "label": "vanegitim (shared)",
+      "index": 4
+    }
+  ],
+  "last_context_type": "portal_layers",
+  "active_datastore_name": "AGSDataStore_ds_c8bujzvi",
+  "append_target_item_id": null,
+  "pending_append": false,
+  "append_layer_index": 0,
+  "import_lat_column": null,
+  "import_lon_column": null,
+  "import_source_epsg": null
+}

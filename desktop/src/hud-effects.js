@@ -2,6 +2,15 @@
  * JARVIS HUD efektleri — ses, boot, typewriter, sesli komut, telemetri
  */
 (function initHudEffects(global) {
+  function resolveApiBase(override) {
+    return (
+      override ||
+      global.__ARCGIS_API_BASE__ ||
+      global.arcgisAI?.apiBaseUrl ||
+      "http://127.0.0.1:8765"
+    );
+  }
+
   /* ── Ses motoru (Web Audio API) ── */
   class SoundEngine {
     constructor() {
@@ -155,7 +164,7 @@
     async refreshStatus(force = false) {
       if (this.ttsStatus && !force) return this.ttsStatus;
       try {
-        const res = await fetch(`${this.apiBase}/api/speech/status`);
+        const res = await fetch(`${resolveApiBase(this.apiBase)}/api/speech/status`);
         this.ttsStatus = await res.json();
       } catch (_err) {
         this.ttsStatus = { tts_engine: "native" };
@@ -170,7 +179,7 @@
     async speakOpenAI(text) {
       await sound.unlock().catch(() => {});
 
-      const res = await fetch(`${this.apiBase}/api/speech/synthesize`, {
+      const res = await fetch(`${resolveApiBase(this.apiBase)}/api/speech/synthesize`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text }),
@@ -369,19 +378,35 @@
   }
 
   /* ── Boot sekansı ── */
-  const BOOT_LINES = [
+  const BOOT_LINES_HUD = [
     "GIS INTELLIGENCE v1.0",
-    "Neural coğrafi motor yükleniyor...",
-    "Portal bağlantısı kuruluyor...",
+    "Neural coğrafi motor yükleniyor…",
+    "Portal bağlantısı kuruluyor…",
     "Spatial analiz modülü senkronize",
     "Harita görselleştirme hazır",
     "Sistem online — komut bekleniyor",
   ];
 
+  const BOOT_LINES_CLASSIC = [
+    "Melikgazi CBS Portal",
+    "Oturum servisi başlatılıyor…",
+    "Portal bağlantısı kontrol ediliyor…",
+    "Harita katmanları yükleniyor…",
+    "Analiz modülleri hazır",
+    "Giriş için hazır",
+  ];
+
+  function getBootLines() {
+    return document.documentElement.dataset.uiTheme === "classic"
+      ? BOOT_LINES_CLASSIC
+      : BOOT_LINES_HUD;
+  }
+
   async function runBootSequence(onLine, onProgress) {
-    for (let i = 0; i < BOOT_LINES.length; i += 1) {
-      onLine(BOOT_LINES[i], i);
-      onProgress((i + 1) / BOOT_LINES.length);
+    const lines = getBootLines();
+    for (let i = 0; i < lines.length; i += 1) {
+      onLine(lines[i], i);
+      onProgress((i + 1) / lines.length);
       await sleep(320 + i * 40);
     }
     await sleep(400);
@@ -468,10 +493,10 @@
       this.analyser = null;
       this.waveRaf = null;
       this.modes = {
-        idle: { label: "BEKLEMEDE", cls: "mode-idle" },
-        listening: { label: "DİNLİYOR", cls: "mode-listen" },
-        processing: { label: "İŞLİYOR", cls: "mode-process" },
-        speaking: { label: "KONUŞUYOR", cls: "mode-speak" },
+        idle: { label: "Beklemede", cls: "mode-idle" },
+        listening: { label: "Dinliyor", cls: "mode-listen" },
+        processing: { label: "İşleniyor", cls: "mode-process" },
+        speaking: { label: "Konuşuyor", cls: "mode-speak" },
       };
     }
 
@@ -901,7 +926,7 @@
     async resolveSttLabel() {
       if (this.sttEngineLabel) return this.sttEngineLabel;
       try {
-        const res = await fetch(`${this.apiBase}/api/speech/status`);
+        const res = await fetch(`${resolveApiBase(this.apiBase)}/api/speech/status`);
         const data = await res.json();
         this.sttEngineLabel = data.whisper_configured ? "Whisper" : "Google STT";
       } catch (_err) {
@@ -940,7 +965,7 @@
       form.append("audio", blob, `speech.${ext}`);
 
       const query = live ? "?live=1" : "";
-      const res = await fetch(`${this.apiBase}/api/speech/transcribe${query}`, {
+      const res = await fetch(`${resolveApiBase(this.apiBase)}/api/speech/transcribe${query}`, {
         method: "POST",
         body: form,
       });
@@ -1467,19 +1492,19 @@
     }
   }
 
-  const UI_THEME_ORDER = ["hud", "hud-amber", "classic"];
+  const UI_THEME_ORDER = ["classic", "hud", "hud-amber"];
 
   const UI_THEME_LABELS = {
-    hud: "HUD Intelligence",
+    classic: "Kurumsal",
+    hud: "HUD",
     "hud-amber": "HUD Amber",
-    classic: "Klasik",
   };
 
   function getCurrentUiTheme() {
     const saved = localStorage.getItem("arcgis-ui-theme");
     if (saved && UI_THEME_ORDER.includes(saved)) return saved;
     if (localStorage.getItem("arcgis-theme") === "amber") return "hud-amber";
-    return "hud";
+    return "classic";
   }
 
   function syncParticlesForTheme(theme) {
@@ -1507,15 +1532,12 @@
     if (theme === "classic") {
       delete root.dataset.theme;
       themeBtn?.classList.add("active-theme-classic");
-      if (themeBtn) themeBtn.textContent = "▣";
     } else if (theme === "hud-amber") {
       root.dataset.theme = "amber";
       themeBtn?.classList.add("active-theme-amber", "active-theme-hud");
-      if (themeBtn) themeBtn.textContent = "◐";
     } else {
       delete root.dataset.theme;
       themeBtn?.classList.add("active-theme-hud");
-      if (themeBtn) themeBtn.textContent = "◐";
     }
 
     localStorage.setItem("arcgis-ui-theme", theme);
@@ -1565,6 +1587,8 @@
   function postMapToFrame(payload) {
     const frame = document.getElementById("mapSplitFrame");
     if (!frame?.contentWindow) return false;
+    const apiBase = window.__ARCGIS_API_BASE__ || "http://127.0.0.1:8765";
+    frame.contentWindow.postMessage({ type: "map-config", apiBase }, "*");
     frame.contentWindow.postMessage({ type: "map-data", payload }, "*");
     return true;
   }
@@ -1573,7 +1597,7 @@
     lastMapPayload = payload;
     const panel = document.getElementById("mapSplitPanel");
     const title = document.getElementById("mapSplitTitle");
-    const mapTitle = payload?.title || payload?.map_preview?.title || "HARİTA ÖNİZLEME";
+    const mapTitle = payload?.title || payload?.map_preview?.title || "Harita Önizleme";
     if (title) title.textContent = mapTitle;
     panel?.classList.remove("hidden");
     document.body.classList.add("split-map-active");

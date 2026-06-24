@@ -27,6 +27,54 @@ def _session_title(session: "ChatSession") -> str:
     return f"Oturum {session.id[:8]}"
 
 
+def _assistant_transcript_text(content: str) -> str:
+    content = content.strip()
+    if not content:
+        return ""
+    try:
+        data = json.loads(content)
+    except json.JSONDecodeError:
+        return content
+    if not isinstance(data, dict):
+        return content
+
+    message = (data.get("message") or "").strip()
+    if message:
+        return message
+
+    msg_type = data.get("type") or ""
+    if msg_type == "search_results":
+        count = len(data.get("items") or [])
+        return f"{count} sonuç listelendi."
+    if msg_type == "question":
+        return (data.get("question") or data.get("text") or "Bir seçim gerekiyor.").strip()
+    if msg_type == "schema_proposal":
+        schema = data.get("schema") or {}
+        title = schema.get("title") or schema.get("name")
+        return f"Şema önerisi: {title}" if title else "Şema önerisi hazırlandı."
+    return "Yanıt verildi."
+
+
+def session_title(session: "ChatSession") -> str:
+    return _session_title(session)
+
+
+def build_conversation_transcript(session: "ChatSession") -> list[dict[str, str]]:
+    """Sohbet arayüzü için kullanıcı/asistan mesaj geçmişi."""
+    items: list[dict[str, str]] = []
+    for msg in session.messages:
+        if msg.role == "user":
+            text = msg.content.strip()
+            if not text or text.startswith("[Soru:"):
+                continue
+            items.append({"role": "user", "text": text})
+        elif msg.role == "assistant":
+            text = _assistant_transcript_text(msg.content)
+            if text:
+                items.append({"role": "assistant", "text": text})
+    return items
+
+
 def serialize_session(session: "ChatSession") -> dict[str, Any]:
     return {
         "id": session.id,
@@ -44,6 +92,10 @@ def serialize_session(session: "ChatSession") -> dict[str, Any]:
         "last_excel_preview": session.last_excel_preview,
         "last_layer_item_id": session.last_layer_item_id,
         "last_layer_item_title": session.last_layer_item_title,
+        "last_portal_items": session.last_portal_items,
+        "last_datastore_items": session.last_datastore_items,
+        "last_context_type": session.last_context_type,
+        "active_datastore_name": session.active_datastore_name,
         "append_target_item_id": session.append_target_item_id,
         "pending_append": session.pending_append,
         "append_layer_index": session.append_layer_index,
@@ -82,12 +134,18 @@ def deserialize_session(data: dict[str, Any]) -> "ChatSession":
         last_excel_preview=data.get("last_excel_preview"),
         last_layer_item_id=data.get("last_layer_item_id"),
         last_layer_item_title=data.get("last_layer_item_title"),
+        last_portal_items=list(data.get("last_portal_items") or []),
+        last_datastore_items=list(data.get("last_datastore_items") or []),
+        last_context_type=data.get("last_context_type"),
+        active_datastore_name=data.get("active_datastore_name"),
         append_target_item_id=data.get("append_target_item_id"),
         pending_append=bool(data.get("pending_append")),
         append_layer_index=int(data.get("append_layer_index") or 0),
         import_lat_column=data.get("import_lat_column"),
         import_lon_column=data.get("import_lon_column"),
         import_source_epsg=data.get("import_source_epsg"),
+        updated_at=data.get("saved_at") or data.get("updated_at") or datetime.now(timezone.utc).isoformat(),
+        created_at=data.get("created_at") or data.get("saved_at") or datetime.now(timezone.utc).isoformat(),
     )
 
 
@@ -172,6 +230,7 @@ def session_resume_payload(session: "ChatSession") -> dict[str, Any]:
         "excel_filename": session.excel_filename,
         "last_layer_item_title": session.last_layer_item_title,
         "recent_user_messages": user_messages,
+        "transcript": build_conversation_transcript(session),
         "resumed": True,
     }
 

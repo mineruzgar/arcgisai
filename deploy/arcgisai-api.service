@@ -1,0 +1,25 @@
+[Unit]
+Description=Melikgazi ArcGIS AI API Sunucusu
+Documentation=https://github.com/melikgazi/arcgisai
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=arcgisai
+Group=arcgisai
+WorkingDirectory=/opt/arcgisai
+EnvironmentFile=-/opt/arcgisai/.env
+Environment=ARCGIS_API_HOST=0.0.0.0
+Environment=ARCGIS_API_PORT=8765
+ExecStart=/opt/arcgisai/.venv/bin/python -m api_server
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+# Güvenlik (gerekirse gevşetilebilir)
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

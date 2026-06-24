@@ -1,20 +1,24 @@
 const { app, BrowserWindow, ipcMain, session } = require("electron");
 const path = require("path");
 const { spawn } = require("child_process");
-const http = require("http");
-
-const API_PORT = 8765;
-const API_URL = `http://127.0.0.1:${API_PORT}`;
+const { loadConfig, saveConfig, checkApiHealth, normalizeConfig, API_PORT } = require("./config-store");
 
 let mainWindow = null;
 let pythonProcess = null;
 const mapWindows = new Set();
 let sayProcess = null;
+let appConfig = null;
 
 const MACOS_TTS_VOICES = ["Yelda", "Melisa", "Filiz", "Cem"];
 
 function getProjectRoot() {
   return path.resolve(__dirname, "..", "..");
+}
+
+function canRunLocalApi() {
+  if (app.isPackaged) return false;
+  const fs = require("fs");
+  return fs.existsSync(path.join(getProjectRoot(), "api_server.py"));
 }
 
 function getPythonPath() {
@@ -24,10 +28,20 @@ function getPythonPath() {
   return fs.existsSync(venvPython) ? venvPython : "python3";
 }
 
+function getLocalApiUrl() {
+  return `http://127.0.0.1:${API_PORT}`;
+}
+
 function startApiServer() {
   return new Promise((resolve, reject) => {
+    if (!canRunLocalApi()) {
+      reject(new Error("Yerel API yalnızca geliştirme ortamında kullanılabilir"));
+      return;
+    }
+
     const root = getProjectRoot();
     const python = getPythonPath();
+    const apiUrl = getLocalApiUrl();
 
     pythonProcess = spawn(python, ["-m", "api_server"], {
       cwd: root,
@@ -48,28 +62,20 @@ function startApiServer() {
     let attempts = 0;
     const maxAttempts = 30;
 
-    const checkHealth = () => {
+    const pollHealth = () => {
       attempts += 1;
-      const req = http.get(`${API_URL}/api/health`, (res) => {
-        if (res.statusCode === 200) {
-          resolve();
-        } else if (attempts < maxAttempts) {
-          setTimeout(checkHealth, 500);
-        } else {
-          reject(new Error("API sunucusu başlatılamadı"));
-        }
-      });
-      req.on("error", () => {
-        if (attempts < maxAttempts) {
-          setTimeout(checkHealth, 500);
-        } else {
-          reject(new Error("API sunucusuna bağlanılamadı"));
-        }
-      });
-      req.end();
+      checkApiHealth(apiUrl)
+        .then(() => resolve())
+        .catch(() => {
+          if (attempts < maxAttempts) {
+            setTimeout(pollHealth, 500);
+          } else {
+            reject(new Error("API sunucusuna bağlanılamadı"));
+          }
+        });
     };
 
-    setTimeout(checkHealth, 1000);
+    setTimeout(pollHealth, 1000);
   });
 }
 
@@ -115,7 +121,10 @@ function createMapWindow(payload) {
   mapWindow.loadFile(path.join(__dirname, "..", "src", "map.html"));
 
   mapWindow.webContents.on("did-finish-load", () => {
-    mapWindow.webContents.send("map-data", payload);
+    mapWindow.webContents.send("map-data", {
+      ...payload,
+      apiBase: appConfig?.apiBaseUrl || getLocalApiUrl(),
+    });
   });
 
   return mapWindow;
@@ -132,6 +141,22 @@ ipcMain.handle("close-map-windows", async () => {
   }
   mapWindows.clear();
   return true;
+});
+
+ipcMain.handle("get-app-config", async () => {
+  appConfig = loadConfig();
+  return { ...appConfig, canUseLocalApi: canRunLocalApi() };
+});
+
+ipcMain.handle("save-app-config", async (_event, partial) => {
+  appConfig = saveConfig(partial || {});
+  return appConfig;
+});
+
+ipcMain.handle("test-api-connection", async (_event, partial) => {
+  const candidate = normalizeConfig(partial || {});
+  const result = await checkApiHealth(candidate.apiBaseUrl);
+  return { ok: true, apiBaseUrl: result.apiBaseUrl, message: "Bağlantı başarılı" };
 });
 
 function stopNativeSay() {
@@ -199,10 +224,41 @@ ipcMain.handle("native-speak-stop", () => {
   return true;
 });
 
+ipcMain.handle("restart-app", async () => {
+  app.relaunch();
+  app.quit();
+  return true;
+});
+
 function stopApiServer() {
   if (pythonProcess) {
     pythonProcess.kill();
     pythonProcess = null;
+  }
+}
+
+async function bootstrapApi() {
+  appConfig = loadConfig();
+
+  if (appConfig.mode === "local") {
+    if (!canRunLocalApi()) {
+      console.warn("[API] Yerel mod seçili ancak bu kurulumda yerel API yok.");
+      return;
+    }
+    await startApiServer();
+    return;
+  }
+
+  if (!appConfig.apiBaseUrl) {
+    console.warn("[API] Uzak sunucu adresi henüz yapılandırılmadı.");
+    return;
+  }
+
+  try {
+    await checkApiHealth(appConfig.apiBaseUrl);
+    console.log(`[API] Uzak sunucuya bağlandı: ${appConfig.apiBaseUrl}`);
+  } catch (err) {
+    console.warn(`[API] Uzak sunucu henüz erişilemiyor (${appConfig.apiBaseUrl}): ${err.message}`);
   }
 }
 
@@ -218,11 +274,16 @@ app.whenReady().then(async () => {
   });
 
   try {
-    await startApiServer();
+    await bootstrapApi();
     createWindow();
   } catch (err) {
     console.error("Başlatma hatası:", err.message);
-    app.quit();
+    const cfg = loadConfig();
+    if (cfg.mode === "local" && canRunLocalApi()) {
+      app.quit();
+    } else {
+      createWindow();
+    }
   }
 
   app.on("activate", () => {

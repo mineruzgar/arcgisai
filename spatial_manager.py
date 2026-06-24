@@ -487,6 +487,11 @@ def execute_spatial_map(
             "relation_label": ctx["relation_label"],
             "label": ctx["analysis_label"],
         },
+        "mahalle_hint": (
+            ctx["reference"].get("mahalle")
+            if isinstance(ctx.get("reference"), dict) and ctx["reference"].get("type") == "mahalle"
+            else None
+        ),
         "total_features": len(ctx["gdf"]),
         "matched_count": len(working),
         "map_feature_count": len(map_gdf),

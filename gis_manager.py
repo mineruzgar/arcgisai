@@ -1257,3 +1257,14 @@ def publish_from_database(
         title=schema["service_name"],
     )
     return item.url
+
+
+def publish_from_registered_database(
+    schema: dict[str, Any],
+    gdf: Optional[gpd.GeoDataFrame] = None,
+    gis: Optional[GIS] = None,
+) -> dict[str, Any]:
+    """Kayıtlı PostGIS datastore üzerinden referanslı yayın."""
+    from registered_publish_manager import publish_registered_layer
+
+    return publish_registered_layer(schema, gdf, gis=gis)

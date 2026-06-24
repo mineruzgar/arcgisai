@@ -272,5 +272,34 @@ def build_mahalle_map_preview(mahalle: str) -> dict[str, Any]:
         "matched_count": 1,
         "map_feature_count": 1,
         "analysis": {"label": f"Mahalle sınırı · {short_name}"},
+        "mahalle_hint": short_name,
         "layers": [boundary["layer"]],
+    }
+
+
+def load_local_mahalle_geojson() -> dict[str, Any]:
+    """Yerel Melikgazi mahalle GeoJSON koleksiyonunu döner."""
+    if not LOCAL_MAHALLE_GEOJSON.exists():
+        return {"type": "FeatureCollection", "features": []}
+    try:
+        with LOCAL_MAHALLE_GEOJSON.open(encoding="utf-8") as handle:
+            collection = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return {"type": "FeatureCollection", "features": []}
+    if collection.get("type") != "FeatureCollection":
+        return {"type": "FeatureCollection", "features": []}
+    return collection
+
+
+def build_all_mahalle_reference_layer() -> dict[str, Any]:
+    """Tüm Melikgazi mahalle sınırları için harita referans katmanı."""
+    collection = load_local_mahalle_geojson()
+    feature_count = len(collection.get("features") or [])
+    return {
+        "id": "melikgazi_mahalleler",
+        "name": f"Melikgazi mahalleleri ({feature_count})",
+        "style": "reference",
+        "geojson": collection,
+        "reference": True,
+        "persistent": True,
     }

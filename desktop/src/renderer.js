@@ -1,4 +1,176 @@
-const API_BASE = window.arcgisAI?.apiBaseUrl || "http://127.0.0.1:8765";
+let API_BASE = window.arcgisAI?.apiBaseUrl || "http://127.0.0.1:8765";
+window.__ARCGIS_API_BASE__ = API_BASE;
+
+let liveDialog = null;
+let appConfigState = null;
+
+async function loadAppConfig() {
+  if (!window.arcgisAI?.getConfig) return;
+  try {
+    const cfg = await window.arcgisAI.getConfig();
+    appConfigState = cfg;
+    if (cfg?.apiBaseUrl) {
+      API_BASE = String(cfg.apiBaseUrl).replace(/\/$/, "");
+      window.__ARCGIS_API_BASE__ = API_BASE;
+    }
+    updateConnectionStatus(cfg);
+    if (liveDialog) liveDialog.apiBase = API_BASE;
+    return cfg;
+  } catch (err) {
+    console.error("Sunucu ayarları yüklenemedi:", err);
+  }
+  return null;
+}
+
+function updateConnectionStatus(cfg) {
+  const statusText = document.querySelector(".status-text");
+  const statusDot = document.querySelector(".status-dot");
+  if (!statusText) return;
+  if (cfg?.needsSetup) {
+    statusText.textContent = "Sunucu ayarlanmadı";
+    statusText.title = "Sunucu ayarlarını açın";
+    statusDot?.classList.add("status-dot-remote");
+    return;
+  }
+  if (cfg?.mode === "remote") {
+    statusText.textContent = cfg.apiHost ? `Sunucu: ${cfg.apiHost}` : "Uzak mod";
+    statusText.title = cfg.apiBaseUrl || "";
+    statusDot?.classList.add("status-dot-remote");
+  } else {
+    statusText.textContent = "Yerel API";
+    statusText.title = API_BASE;
+    statusDot?.classList.remove("status-dot-remote");
+  }
+}
+
+function readServerSettingsForm() {
+  const mode = document.querySelector('input[name="serverMode"]:checked')?.value || "local";
+  const apiHost = document.getElementById("serverHostInput")?.value?.trim() || "";
+  const apiPort = parseInt(document.getElementById("serverPortInput")?.value, 10) || 8765;
+  const useHttps = Boolean(document.getElementById("serverHttpsInput")?.checked);
+  return { mode, apiHost, apiPort, useHttps };
+}
+
+function updateServerUrlPreview() {
+  const preview = document.getElementById("serverUrlPreview");
+  const remoteFields = document.getElementById("serverRemoteFields");
+  const form = readServerSettingsForm();
+  if (!preview || !remoteFields) return;
+  const isRemote = form.mode === "remote";
+  remoteFields.classList.toggle("hidden", !isRemote);
+  if (!isRemote) {
+    preview.textContent = "http://127.0.0.1:8765";
+    return;
+  }
+  const scheme = form.useHttps ? "https" : "http";
+  preview.textContent = `${scheme}://${form.apiHost || "sunucu-adresi"}:${form.apiPort}`;
+}
+
+function setServerSettingsStatus(message, kind = "") {
+  const el = document.getElementById("serverSettingsStatus");
+  if (!el) return;
+  el.textContent = message || "";
+  el.className = `settings-status${kind ? ` settings-status-${kind}` : ""}`;
+}
+
+function openServerSettingsModal() {
+  const modal = document.getElementById("serverSettingsModal");
+  if (!modal) return;
+  const cfg = appConfigState || { mode: "local", apiHost: "", apiPort: 8765, useHttps: false };
+  const localRadio = document.querySelector('input[name="serverMode"][value="local"]');
+  const remoteRadio = document.querySelector('input[name="serverMode"][value="remote"]');
+  const canLocal = cfg.canUseLocalApi !== false;
+  if (localRadio) {
+    localRadio.disabled = !canLocal;
+    localRadio.closest(".settings-radio")?.classList.toggle("settings-radio-disabled", !canLocal);
+  }
+  const modeInput = document.querySelector(
+    `input[name="serverMode"][value="${cfg.mode === "remote" || !canLocal ? "remote" : "local"}"]`
+  );
+  if (modeInput) modeInput.checked = true;
+  const hostInput = document.getElementById("serverHostInput");
+  const portInput = document.getElementById("serverPortInput");
+  const httpsInput = document.getElementById("serverHttpsInput");
+  if (hostInput) hostInput.value = cfg.apiHost || "";
+  if (portInput) portInput.value = cfg.apiPort || 8765;
+  if (httpsInput) httpsInput.checked = Boolean(cfg.useHttps);
+  updateServerUrlPreview();
+  setServerSettingsStatus("");
+  modal.classList.remove("hidden");
+}
+
+function closeServerSettingsModal() {
+  document.getElementById("serverSettingsModal")?.classList.add("hidden");
+}
+
+function initServerSettings() {
+  const openBtn = document.getElementById("serverSettingsBtn");
+  const closeBtn = document.getElementById("serverSettingsClose");
+  const backdrop = document.getElementById("serverSettingsBackdrop");
+  const testBtn = document.getElementById("serverTestBtn");
+  const saveBtn = document.getElementById("serverSaveBtn");
+
+  openBtn?.addEventListener("click", openServerSettingsModal);
+  closeBtn?.addEventListener("click", closeServerSettingsModal);
+  backdrop?.addEventListener("click", closeServerSettingsModal);
+
+  document.querySelectorAll('input[name="serverMode"]').forEach((input) => {
+    input.addEventListener("change", updateServerUrlPreview);
+  });
+  ["serverHostInput", "serverPortInput", "serverHttpsInput"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("input", updateServerUrlPreview);
+    document.getElementById(id)?.addEventListener("change", updateServerUrlPreview);
+  });
+
+  testBtn?.addEventListener("click", async () => {
+    const form = readServerSettingsForm();
+    if (form.mode === "remote" && !form.apiHost) {
+      setServerSettingsStatus("Sunucu adresi girin.", "error");
+      return;
+    }
+    setServerSettingsStatus("Bağlantı deneniyor…", "pending");
+    testBtn.disabled = true;
+    try {
+      if (window.arcgisAI?.testApiConnection) {
+        const result = await window.arcgisAI.testApiConnection(form);
+        setServerSettingsStatus(result.message || "Bağlantı başarılı.", "ok");
+      } else {
+        const scheme = form.useHttps ? "https" : "http";
+        const base = form.mode === "local" ? "http://127.0.0.1:8765" : `${scheme}://${form.apiHost}:${form.apiPort}`;
+        const res = await fetch(`${base}/api/health`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        setServerSettingsStatus("Bağlantı başarılı.", "ok");
+      }
+    } catch (err) {
+      setServerSettingsStatus(`Bağlantı başarısız: ${err.message}`, "error");
+    } finally {
+      testBtn.disabled = false;
+    }
+  });
+
+  saveBtn?.addEventListener("click", async () => {
+    const form = readServerSettingsForm();
+    if (form.mode === "remote" && !form.apiHost) {
+      setServerSettingsStatus("Uzak mod için sunucu adresi zorunlu.", "error");
+      return;
+    }
+    setServerSettingsStatus("Kaydediliyor…", "pending");
+    saveBtn.disabled = true;
+    try {
+      if (window.arcgisAI?.saveConfig) {
+        await window.arcgisAI.saveConfig(form);
+      }
+      if (window.arcgisAI?.restartApp) {
+        await window.arcgisAI.restartApp();
+      } else {
+        window.location.reload();
+      }
+    } catch (err) {
+      setServerSettingsStatus(`Kayıt hatası: ${err.message}`, "error");
+      saveBtn.disabled = false;
+    }
+  });
+}
 
 const chatMessages = document.getElementById("chatMessages");
 const messageInput = document.getElementById("messageInput");
@@ -24,6 +196,27 @@ const reduceMotionBtn = document.getElementById("reduceMotionBtn");
 const closeMapSplitBtn = document.getElementById("closeMapSplitBtn");
 const popoutMapBtn = document.getElementById("popoutMapBtn");
 const themeToggleBtn = document.getElementById("themeToggleBtn");
+const contextPicker = document.getElementById("contextPicker");
+const contextPickerHeader = document.getElementById("contextPickerHeader");
+const contextPickerList = document.getElementById("contextPickerList");
+const chatContextBar = document.getElementById("chatContextBar");
+const activeDatastoreChip = document.getElementById("activeDatastoreChip");
+const activeLayerChip = document.getElementById("activeLayerChip");
+const datastoreChipWrap = document.getElementById("datastoreChipWrap");
+const layerChipWrap = document.getElementById("layerChipWrap");
+const pinDatastoreBtn = document.getElementById("pinDatastoreBtn");
+const pinLayerBtn = document.getElementById("pinLayerBtn");
+const recentCommandList = document.getElementById("recentCommandList");
+const registeredDbStatus = document.getElementById("registeredDbStatus");
+const registeredLayerList = document.getElementById("registeredLayerList");
+const registeredDbSection = document.getElementById("registeredDbSection");
+const chatTitle = document.getElementById("chatTitle");
+const conversationEmpty = document.getElementById("conversationEmpty");
+const newChatBtn = document.getElementById("newChatBtn");
+const chatSessionList = document.getElementById("chatSessionList");
+
+const SESSION_INDEX_KEY = "arcgis-session-index";
+const DEFAULT_CONTEXT_KEY = "arcgis-default-context";
 
 const { sound, speech, telemetry, systemHUD, commandPalette, particleField, sessionTimeline, flashCommand, toggleFullscreenHud, loadFullscreenHud, toggleReduceMotion, loadReduceMotion, loadUiTheme, cycleUiTheme, getCurrentUiTheme, setUiTheme, openMapSplit, closeMapSplit, loadMapSplit, getLastMapPayload, typewriter, decodeTypewriter, presentAssistantMessage, LiveDialog, runBootSequence, setScrollChat, sleep } =
   window.HUD;
@@ -39,10 +232,10 @@ let pendingCoordinateMapping = null;
 let pendingColumnMapping = null;
 
 const PHASE_LABELS = {
-  chatting: "SOHBET MODU",
-  schema_review: "ŞEMA ANALİZİ",
-  publishing: "YAYINLANIYOR",
-  done: "TAMAMLANDI",
+  chatting: "Sohbet",
+  schema_review: "Şema Analizi",
+  publishing: "Yayınlanıyor",
+  done: "Tamamlandı",
 };
 
 async function api(path, options = {}) {
@@ -180,7 +373,7 @@ function renderCoordinateMapping(container, data) {
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "btn btn-primary btn-sm";
-  btn.innerHTML = '<span class="btn-text">KOORDİNATLARI ONAYLA</span>';
+  btn.innerHTML = '<span class="btn-text">Koordinatları Onayla</span>';
   btn.addEventListener("click", () => confirmCoordinateMapping());
   actions.appendChild(btn);
   block.appendChild(actions);
@@ -339,7 +532,7 @@ function renderColumnMapping(container, data) {
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "btn btn-primary btn-sm";
-  btn.innerHTML = '<span class="btn-text">SÜTUNLARI ONAYLA</span>';
+  btn.innerHTML = '<span class="btn-text">Sütunları Onayla</span>';
   btn.addEventListener("click", () => confirmColumnMapping());
   actions.appendChild(btn);
   block.appendChild(actions);
@@ -411,25 +604,264 @@ function updatePhase(phase) {
   if (phase === "chatting") phaseBadge.classList.add("active");
 }
 
+function updateConversationEmptyState() {
+  if (!conversationEmpty) return;
+  const hasMessages = chatMessages.children.length > 0;
+  conversationEmpty.classList.toggle("hidden", hasMessages);
+}
+
+function updateChatTitle(title) {
+  if (!chatTitle) return;
+  chatTitle.textContent = title || "Yeni sohbet";
+}
+
+function maybeUpdateChatTitleFromUser(text) {
+  if (!text || chatTitle?.textContent !== "Yeni sohbet") return;
+  const trimmed = text.trim();
+  if (!trimmed) return;
+  const title = trimmed.length > 48 ? `${trimmed.slice(0, 48)}…` : trimmed;
+  updateChatTitle(title);
+  syncSessionIndexEntry({ title });
+}
+
+function loadSessionIndex() {
+  try {
+    return JSON.parse(localStorage.getItem(SESSION_INDEX_KEY) || "[]");
+  } catch (_err) {
+    return [];
+  }
+}
+
+function saveSessionIndex(items) {
+  try {
+    localStorage.setItem(SESSION_INDEX_KEY, JSON.stringify(items.slice(0, 50)));
+  } catch (_err) {
+    /* ignore */
+  }
+}
+
+function upsertSessionIndex(entry) {
+  if (!entry?.session_id) return;
+  const list = loadSessionIndex();
+  const idx = list.findIndex((s) => s.session_id === entry.session_id);
+  const merged = {
+    session_id: entry.session_id,
+    title: entry.title || "Yeni sohbet",
+    message_count: entry.message_count ?? 0,
+    updated_at: entry.updated_at || new Date().toISOString(),
+  };
+  if (idx >= 0) {
+    list[idx] = { ...list[idx], ...merged };
+  } else {
+    list.unshift(merged);
+  }
+  list.sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""));
+  saveSessionIndex(list);
+}
+
+function removeFromSessionIndex(id) {
+  if (!id) return;
+  saveSessionIndex(loadSessionIndex().filter((s) => s.session_id !== id));
+}
+
+function mergeSessionLists(local, server) {
+  const byId = new Map();
+  for (const item of server || []) {
+    if (item?.session_id) byId.set(item.session_id, item);
+  }
+  for (const item of local || []) {
+    if (item?.session_id && !byId.has(item.session_id)) {
+      byId.set(item.session_id, item);
+    }
+  }
+  return [...byId.values()].sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""));
+}
+
+function formatSessionMeta(item) {
+  const count = item.message_count ?? 0;
+  return count > 0 ? `${count} mesaj` : "Yeni sohbet";
+}
+
+function renderChatSessionListUI(sessions) {
+  if (!chatSessionList) return;
+  chatSessionList.innerHTML = "";
+  if (!sessions?.length) {
+    const empty = document.createElement("li");
+    empty.className = "chat-session-empty";
+    empty.textContent = "Henüz sohbet yok. Yeni sohbet ile başlayın.";
+    chatSessionList.appendChild(empty);
+    return;
+  }
+
+  sessions.forEach((item) => {
+    const li = document.createElement("li");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "chat-session-item";
+    if (item.session_id === sessionId) btn.classList.add("active");
+    btn.setAttribute("role", "option");
+    btn.setAttribute("aria-selected", item.session_id === sessionId ? "true" : "false");
+
+    const title = document.createElement("span");
+    title.className = "chat-session-item-title";
+    title.textContent = item.title || "Yeni sohbet";
+
+    const meta = document.createElement("span");
+    meta.className = "chat-session-item-meta";
+    meta.textContent = formatSessionMeta(item);
+
+    btn.appendChild(title);
+    btn.appendChild(meta);
+    btn.addEventListener("click", () => switchToSession(item.session_id));
+    li.appendChild(btn);
+    chatSessionList.appendChild(li);
+  });
+}
+
+async function refreshChatSessionList() {
+  let serverSessions = [];
+  let savedSessions = [];
+  try {
+    const data = await api("/api/sessions");
+    serverSessions = data.sessions || [];
+  } catch (_err) {
+    /* sunucu listesi alınamazsa yerel indeks kullanılır */
+  }
+  try {
+    const saved = await api("/api/sessions/saved");
+    savedSessions = (saved.sessions || []).map((item) => ({
+      session_id: item.session_id,
+      title: item.title,
+      message_count: item.message_count,
+      updated_at: item.saved_at || item.updated_at,
+    }));
+  } catch (_err) {
+    /* kayıtlı oturum listesi isteğe bağlı */
+  }
+  const merged = mergeSessionLists(mergeSessionLists(loadSessionIndex(), serverSessions), savedSessions);
+  saveSessionIndex(merged);
+  renderChatSessionListUI(merged);
+}
+
+function syncSessionIndexEntry(patch = {}) {
+  if (!sessionId) return;
+  upsertSessionIndex({
+    session_id: sessionId,
+    title: patch.title || chatTitle?.textContent || "Yeni sohbet",
+    message_count: patch.message_count,
+    updated_at: patch.updated_at || new Date().toISOString(),
+  });
+}
+
+async function switchToSession(id) {
+  if (isLoading || !id || id === sessionId) return;
+  setLoading(true);
+  try {
+    let info;
+    try {
+      info = await api(`/api/sessions/${id}`);
+    } catch (_memErr) {
+      info = await api(`/api/sessions/resume/${id}`, { method: "POST" });
+    }
+    sessionId = id;
+    rememberSessionId(id);
+    clearConversation();
+    updatePhase(info.phase);
+    showSchema(info.schema || null);
+    renderTranscript(info.transcript);
+    updateChatTitle(info.title);
+    if (info.dialog_context) {
+      updateChatContextBar(info.dialog_context);
+    }
+    upsertSessionIndex({
+      session_id: id,
+      title: info.title,
+      message_count: info.message_count,
+      updated_at: new Date().toISOString(),
+    });
+    await refreshChatSessionList();
+  } catch (err) {
+    removeFromSessionIndex(id);
+    await refreshChatSessionList();
+    addSystemMessage(`Sohbet yüklenemedi: ${err.message}`, "error");
+  } finally {
+    setLoading(false);
+  }
+}
+
+function clearConversation() {
+  chatMessages.innerHTML = "";
+  pendingQuestion = null;
+  pendingFieldMapping = null;
+  pendingCoordinateMapping = null;
+  pendingColumnMapping = null;
+  lastFilterPreview = null;
+  lastSpatialContext = null;
+  lastExcelMapPayload = null;
+  chatContextState.datastore = null;
+  chatContextState.layer = null;
+  renderChatContextBar();
+  showSchema(null);
+  closeContextPicker();
+  updateConversationEmptyState();
+}
+
+function renderTranscript(transcript) {
+  if (!transcript?.length) {
+    updateConversationEmptyState();
+    return false;
+  }
+  chatMessages.innerHTML = "";
+  transcript.forEach((item) => {
+    addMessage(item.role, item.text, "transcript");
+  });
+  updateConversationEmptyState();
+  return true;
+}
+
+async function startNewChat() {
+  if (isLoading) return;
+  setLoading(true);
+  try {
+    const data = await api("/api/sessions", { method: "POST" });
+    sessionId = data.session_id;
+    rememberSessionId(sessionId);
+    clearConversation();
+    updatePhase(data.phase || "chatting");
+    updateChatTitle("Yeni sohbet");
+    upsertSessionIndex({
+      session_id: data.session_id,
+      title: "Yeni sohbet",
+      message_count: 0,
+      updated_at: data.updated_at || new Date().toISOString(),
+    });
+    const bubble = addMessage("assistant", "");
+    bubble.classList.add("decode-target");
+    await presentAssistantMessage(bubble, data.message, { live: false, speak: false });
+    await refreshChatSessionList();
+    telemetry.log("Yeni sohbet başlatıldı");
+  } catch (err) {
+    addSystemMessage(`Yeni sohbet başlatılamadı: ${err.message}`, "error");
+  } finally {
+    setLoading(false);
+  }
+}
+
 function scrollToBottom() {
   chatMessages.scrollTop = chatMessages.scrollHeight;
 }
 
 function addMessage(role, text, extraClass = "") {
   const wrapper = document.createElement("div");
-  wrapper.className = `message ${role} ${extraClass}`;
-
-  const label = document.createElement("div");
-  label.className = "message-label";
-  label.textContent = role === "user" ? "OPERATÖR" : "SİSTEM";
+  wrapper.className = `message ${role} ${extraClass}`.trim();
 
   const bubble = document.createElement("div");
   bubble.className = "message-bubble";
-  bubble.textContent = text;
+  if (text) bubble.textContent = text;
 
-  wrapper.appendChild(label);
   wrapper.appendChild(bubble);
   chatMessages.appendChild(wrapper);
+  updateConversationEmptyState();
   scrollToBottom();
   return bubble;
 }
@@ -552,9 +984,9 @@ function showExcelPreviewPanel(excelPreview, schema) {
   if (thead) {
     thead.innerHTML = columns
       .map((col) => {
-        if (col === "_lat") return "<th>ENLEM</th>";
-        if (col === "_lon") return "<th>BOYLAM</th>";
-        if (col === "_geom_type") return "<th>GEOMETRİ</th>";
+        if (col === "_lat") return "<th>Enlem</th>";
+        if (col === "_lon") return "<th>Boylam</th>";
+        if (col === "_geom_type") return "<th>Geometri</th>";
         return `<th>${fieldLabels[col] || col}</th>`;
       })
       .join("");
@@ -593,7 +1025,7 @@ function showFieldMappingPanel(review) {
 
   const thead = filterPreviewPanel.querySelector("thead tr");
   if (thead) {
-    thead.innerHTML = "<th>KAYNAK SÜTUN</th><th>KATMAN ALANI</th>";
+    thead.innerHTML = "<th>Kaynak Sütun</th><th>Katman Alanı</th>";
   }
 
   filterPreviewBody.innerHTML = "";
@@ -714,7 +1146,7 @@ function renderAppendFieldMapping(container, data) {
   const confirmBtn = document.createElement("button");
   confirmBtn.type = "button";
   confirmBtn.className = "btn btn-primary btn-sm";
-  confirmBtn.innerHTML = '<span class="btn-text">EŞLEŞTİRMEYİ ONAYLA VE EKLE</span>';
+  confirmBtn.innerHTML = '<span class="btn-text">Eşleştirmeyi Onayla ve Ekle</span>';
   confirmBtn.addEventListener("click", () => confirmFieldMapping());
   actions.appendChild(confirmBtn);
   block.appendChild(actions);
@@ -908,15 +1340,54 @@ function renderLayerExportResults(container, data) {
   block.className = "filter-results holo-card";
   const meta = document.createElement("div");
   meta.className = "query-meta";
+  const isThematic = Boolean(exported.field);
   meta.innerHTML = [
     `<strong>${exported.item_title}</strong>`,
-    `${exported.exported_count} kayıt`,
+    isThematic ? `Tematik · ${exported.field}` : null,
+    isThematic && exported.mode ? `(${exported.mode === "gradient" ? "gradyan" : "kategorik"})` : null,
+    isThematic ? `${exported.exported_count ?? exported.unique_count ?? 0} değer` : `${exported.exported_count} kayıt`,
     exported.truncated ? "(kısaltıldı)" : null,
-    `Toplam: ${exported.total_count}`,
+    exported.total_count != null ? `Toplam: ${exported.total_count}` : null,
+    exported.where ? `Filtre: ${exported.where}` : null,
   ]
     .filter(Boolean)
     .join(" · ");
   block.appendChild(meta);
+
+  const actions = document.createElement("div");
+  actions.className = "filter-preview-actions";
+
+  if (data.map_preview || exported.map_preview) {
+    const mapBtn = document.createElement("button");
+    mapBtn.type = "button";
+    mapBtn.className = "btn btn-secondary btn-sm";
+    mapBtn.innerHTML = '<span class="btn-text">Haritada göster</span>';
+    mapBtn.addEventListener("click", () => {
+      openMapWindow({
+        map_preview: data.map_preview || exported.map_preview,
+        title: (data.map_preview || exported.map_preview)?.title || exported.item_title,
+      });
+    });
+    actions.appendChild(mapBtn);
+  }
+
+  if (isThematic && exported.item_id && exported.field) {
+    const applyBtn = document.createElement("button");
+    applyBtn.type = "button";
+    applyBtn.className = "btn btn-secondary btn-sm";
+    applyBtn.innerHTML = '<span class="btn-text">ArcGIS renderer uygula</span>';
+    applyBtn.addEventListener("click", () => {
+      applyThematicRendererToPortal(exported).catch((err) => {
+        addSystemMessage(`Renderer hatası: ${err.message}`, "error");
+        sound.playError().catch(() => {});
+      });
+    });
+    actions.appendChild(applyBtn);
+  }
+
+  if (actions.childElementCount) {
+    block.appendChild(actions);
+  }
 
   if (exported.geojson) {
     const btn = document.createElement("button");
@@ -936,6 +1407,27 @@ function renderLayerExportResults(container, data) {
   }
 
   container.appendChild(block);
+}
+
+async function applyThematicRendererToPortal(exported) {
+  if (!exported?.item_id || !exported?.field) {
+    throw new Error("Katman veya alan bilgisi eksik.");
+  }
+  const result = await api(`/api/portal/items/${exported.item_id}/thematic-renderer`, {
+    method: "POST",
+    body: JSON.stringify({
+      field: exported.field,
+      layer: exported.layer_index ?? 0,
+      where: exported.where || "1=1",
+    }),
+  });
+  const modeLabel = result.mode === "gradient" ? "gradyan" : "kategorik";
+  addSystemMessage(
+    `${result.item_title}: «${result.field}» ${modeLabel} renderer portalda güncellendi.`,
+    "info"
+  );
+  telemetry.log(`Tematik renderer: ${result.item_title} · ${result.field}`);
+  return result;
 }
 
 function renderExcelPreview(container, data) {
@@ -1014,7 +1506,7 @@ function renderExcelPreview(container, data) {
   const mapBtn = document.createElement("button");
   mapBtn.type = "button";
   mapBtn.className = "btn btn-secondary btn-sm";
-  mapBtn.innerHTML = '<span class="btn-text">HARİTADA GÖSTER</span>';
+  mapBtn.innerHTML = '<span class="btn-text">Haritada Göster</span>';
   mapBtn.addEventListener("click", () => {
     if (lastExcelMapPayload) openMapWindow(lastExcelMapPayload);
   });
@@ -1109,6 +1601,197 @@ function renderQuestion(container, question, onSelect) {
 
   block.appendChild(grid);
   container.appendChild(block);
+}
+
+let selectedDatastoreName = null;
+
+function findPortalTitleForDatastore(datastoreName, portalItems) {
+  const normalizedName = String(datastoreName || "").toLowerCase();
+  for (const item of portalItems || []) {
+    const title = String(item.title || "")
+      .replace(/\s+data\s+store$/i, "")
+      .trim()
+      .toLowerCase();
+    if (!title) continue;
+    if (normalizedName.includes(title) || title.includes(normalizedName.split("_")[0])) {
+      return item.title.replace(/\s+Data\s+Store$/i, "").trim();
+    }
+  }
+  return null;
+}
+
+function populateDatastoreSelect(select, storesData, config) {
+  select.innerHTML = "";
+
+  const placeholder = document.createElement("option");
+  placeholder.value = "";
+  placeholder.textContent = "Datastore seçin…";
+  select.appendChild(placeholder);
+
+  const datastores = storesData?.datastores || [];
+  if (!datastores.length) {
+    placeholder.textContent = "Kayıtlı datastore bulunamadı";
+    return;
+  }
+
+  const configuredName = config?.datastore_name || "";
+  for (const ds of datastores) {
+    const opt = document.createElement("option");
+    opt.value = ds.name;
+    const portalTitle = findPortalTitleForDatastore(ds.name, storesData.portal_datastore_items);
+    const labelParts = [portalTitle || ds.name];
+    if (portalTitle && portalTitle.toLowerCase() !== ds.name.toLowerCase()) {
+      labelParts.push(ds.name);
+    }
+    const meta = [ds.connection_type || ds.type || "egdb"].filter(Boolean).join(" · ");
+    opt.textContent = `${labelParts.join(" — ")} (${meta})`;
+    if (ds.configured || ds.name === configuredName) {
+      opt.selected = true;
+      selectedDatastoreName = ds.name;
+    }
+    select.appendChild(opt);
+  }
+
+  if (!selectedDatastoreName && configuredName) {
+    const match = datastores.find((ds) => ds.name === configuredName);
+    if (match) {
+      select.value = configuredName;
+      selectedDatastoreName = configuredName;
+    }
+  }
+}
+
+async function saveSelectedDatastore(datastoreName) {
+  const payload = await api("/api/publish/registered/config", {
+    method: "PUT",
+    body: JSON.stringify({ datastore_name: datastoreName, enable_mode: true }),
+  });
+  selectedDatastoreName = payload.datastore_name;
+  return payload;
+}
+
+async function renderPublishConfirmation(container, confirmation, onSelect) {
+  const question = confirmation.question;
+  const block = document.createElement("div");
+  block.className = "question-block publish-confirmation-block";
+
+  const qText = document.createElement("div");
+  qText.className = "question-text";
+  qText.textContent = question.text;
+  block.appendChild(qText);
+
+  const picker = document.createElement("div");
+  picker.className = "datastore-picker";
+
+  const label = document.createElement("label");
+  label.className = "datastore-picker-label";
+  label.setAttribute("for", "registeredDatastoreSelect");
+  label.textContent = "Kayıtlı veritabanı (Datastore)";
+
+  const select = document.createElement("select");
+  select.id = "registeredDatastoreSelect";
+  select.className = "datastore-select";
+  select.innerHTML = '<option value="">Yükleniyor…</option>';
+
+  const hint = document.createElement("div");
+  hint.className = "datastore-picker-hint";
+  hint.textContent = "«Kayıtlı DB» seçeneği için portal datastore'unu belirleyin.";
+
+  const refreshBtn = document.createElement("button");
+  refreshBtn.type = "button";
+  refreshBtn.className = "btn btn-secondary btn-sm datastore-refresh-btn";
+  refreshBtn.innerHTML = '<span class="btn-text">Listeyi yenile</span>';
+
+  picker.appendChild(label);
+  picker.appendChild(select);
+  picker.appendChild(hint);
+  picker.appendChild(refreshBtn);
+  block.appendChild(picker);
+
+  const grid = document.createElement("div");
+  grid.className = "options-grid";
+
+  const loadDatastores = async () => {
+    select.disabled = true;
+    refreshBtn.disabled = true;
+    hint.textContent = "Datastore listesi yükleniyor…";
+    hint.classList.remove("error");
+    try {
+      const [config, stores] = await Promise.all([
+        api("/api/publish/registered/config"),
+        api("/api/publish/registered/datastores?types=egdb"),
+      ]);
+      populateDatastoreSelect(select, stores, config);
+      const count = stores?.count || 0;
+      hint.textContent =
+        count > 0
+          ? `${count} datastore bulundu. Kayıtlı DB yayını için birini seçin.`
+          : "Sunucuda kayıtlı datastore bulunamadı.";
+      const numbered = (stores?.datastores || []).map((item, index) => ({
+        ...item,
+        index: index + 1,
+        display_name: item.name,
+        label: `${index + 1}. ${item.name} (${item.connection_type || item.type || "egdb"})`,
+      }));
+      syncSessionDatastoreContext(numbered).catch(() => {});
+    } catch (err) {
+      select.innerHTML = '<option value="">Liste alınamadı</option>';
+      hint.textContent = `Datastore listesi alınamadı: ${err.message}`;
+      hint.classList.add("error");
+    } finally {
+      select.disabled = false;
+      refreshBtn.disabled = false;
+    }
+  };
+
+  select.addEventListener("change", () => {
+    selectedDatastoreName = select.value || null;
+    hint.classList.remove("error");
+  });
+
+  refreshBtn.addEventListener("click", () => {
+    loadDatastores().catch(() => {});
+  });
+
+  question.options.forEach((opt) => {
+    const btn = document.createElement("button");
+    btn.className = "option-btn";
+    btn.textContent = opt.label;
+    btn.dataset.id = opt.id;
+    btn.addEventListener("click", async () => {
+      if (opt.id === "registered_db") {
+        const datastoreName = select.value || selectedDatastoreName;
+        if (!datastoreName) {
+          hint.textContent = "Lütfen önce bir datastore seçin.";
+          hint.classList.add("error");
+          select.focus();
+          return;
+        }
+        btn.disabled = true;
+        hint.textContent = "Seçilen datastore kaydediliyor…";
+        try {
+          await saveSelectedDatastore(datastoreName);
+          hint.textContent = `Aktif datastore: ${datastoreName}`;
+        } catch (err) {
+          btn.disabled = false;
+          hint.textContent = `Datastore kaydedilemedi: ${err.message}`;
+          hint.classList.add("error");
+          return;
+        }
+      }
+
+      grid.querySelectorAll(".option-btn").forEach((b) => {
+        b.disabled = true;
+      });
+      btn.classList.add("selected");
+      onSelect(opt.id);
+    });
+    grid.appendChild(btn);
+  });
+
+  block.appendChild(grid);
+  container.appendChild(block);
+  await loadDatastores();
 }
 
 function showItemDetailPanel(item) {
@@ -1389,7 +2072,7 @@ function appendMapShowButton(container, { itemId, layerIndex = 0, where = "1=1",
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "btn btn-primary btn-sm";
-  btn.innerHTML = '<span class="btn-text">HARİTADA GÖSTER</span>';
+  btn.innerHTML = '<span class="btn-text">Haritada Göster</span>';
   btn.addEventListener("click", () => {
     showLayerOnMap({ itemId, layerIndex, where, title }).catch((err) => {
       addSystemMessage(`Harita hatası: ${err.message}`, "error");
@@ -1400,10 +2083,17 @@ function appendMapShowButton(container, { itemId, layerIndex = 0, where = "1=1",
 }
 
 async function downloadPreviewPdf(payload) {
+  const enriched = { ...payload };
+  if (!enriched.map_preview) {
+    const last = getLastMapPayload?.();
+    if (last?.map_preview?.layers?.length) {
+      enriched.map_preview = last.map_preview;
+    }
+  }
   const res = await fetch(`${API_BASE}/api/reports/preview-pdf`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
+    body: JSON.stringify(enriched),
   });
   if (!res.ok) {
     const errBody = await res.json().catch(() => ({}));
@@ -1424,7 +2114,7 @@ function appendPdfReportButton(container, payload) {
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "btn btn-secondary btn-sm";
-  btn.innerHTML = '<span class="btn-text">PDF RAPOR</span>';
+  btn.innerHTML = '<span class="btn-text">PDF Rapor</span>';
   btn.addEventListener("click", () => {
     downloadPreviewPdf(payload).catch((err) => {
       addSystemMessage(`PDF hatası: ${err.message}`, "error");
@@ -1510,7 +2200,7 @@ function renderSavedSessionsList(container, data) {
     btn.className = "btn btn-secondary btn-sm saved-cmd-btn";
     btn.textContent = item.title || item.session_id;
     btn.title = item.saved_at || "";
-    btn.addEventListener("click", () => sendMessage(`oturuma devam et ${item.session_id}`));
+    btn.addEventListener("click", () => switchToSession(item.session_id));
     li.appendChild(btn);
     list.appendChild(li);
   });
@@ -1524,11 +2214,11 @@ function applySessionResume(data) {
   sessionId = data.session_id;
   rememberSessionId(sessionId);
   if (data.phase) updatePhase(data.phase);
-  const resume = data.session_resume;
-  if (resume?.recent_user_messages?.length) {
-    resume.recent_user_messages.forEach((text) => addMessage("user", text, "resumed"));
+  const resume = data.session_resume || data;
+  if (resume.transcript?.length && !chatMessages.children.length) {
+    renderTranscript(resume.transcript);
+    updateChatTitle(resume.title);
   }
-  sessionTimeline.push("system", resume?.title || "Oturum devam ediyor");
 }
 
 function renderSavedCommandsList(container, data) {
@@ -1902,6 +2592,13 @@ function renderSearchResults(container, data) {
   meta.textContent = `${data.items?.length || 0} sonuç · "${data.search_params?.query || "*"}"${typeLabel}`;
   block.appendChild(meta);
 
+  if (data.context_hint) {
+    const hint = document.createElement("div");
+    hint.className = "context-hint";
+    hint.textContent = data.context_hint;
+    block.appendChild(hint);
+  }
+
   if (!data.items?.length) {
     const empty = document.createElement("div");
     empty.className = "search-empty";
@@ -1920,15 +2617,16 @@ function renderSearchResults(container, data) {
 
     const title = document.createElement("div");
     title.className = "search-item-title";
+    const prefix = item.index ? `${item.index}. ` : "";
     if (item.url) {
       const link = document.createElement("a");
       link.href = item.url;
       link.target = "_blank";
       link.rel = "noopener noreferrer";
-      link.textContent = item.title;
+      link.textContent = `${prefix}${item.title}`;
       title.appendChild(link);
     } else {
-      title.textContent = item.title;
+      title.textContent = `${prefix}${item.title}`;
     }
 
     const details = document.createElement("div");
@@ -1961,6 +2659,866 @@ function renderSearchResults(container, data) {
 
   block.appendChild(list);
   container.appendChild(block);
+  syncSessionLayerContext(data.items).catch(() => {});
+}
+
+async function syncSessionDatastoreContext(datastores) {
+  if (!sessionId || !Array.isArray(datastores) || !datastores.length) return;
+  try {
+    await api(`/api/sessions/${sessionId}/context/datastores`, {
+      method: "POST",
+      body: JSON.stringify({ datastores }),
+    });
+  } catch (err) {
+    console.warn("Datastore bağlamı oturuma yazılamadı:", err.message);
+  }
+}
+
+async function syncSessionLayerContext(items) {
+  if (!sessionId || !Array.isArray(items) || !items.length) return;
+  try {
+    await api(`/api/sessions/${sessionId}/context/layers`, {
+      method: "POST",
+      body: JSON.stringify({ items }),
+    });
+  } catch (err) {
+    console.warn("Katman bağlamı oturuma yazılamadı:", err.message);
+  }
+}
+
+function renderDatastoreList(container, data) {
+  const block = document.createElement("div");
+  block.className = "search-results datastore-results";
+
+  const meta = document.createElement("div");
+  meta.className = "search-meta";
+  meta.textContent = `${data.datastores?.length || 0} kayıtlı datastore`;
+  block.appendChild(meta);
+
+  if (data.context_hint) {
+    const hint = document.createElement("div");
+    hint.className = "context-hint";
+    hint.textContent = data.context_hint;
+    block.appendChild(hint);
+  }
+
+  const list = document.createElement("div");
+  list.className = "search-list";
+
+  (data.datastores || []).forEach((item) => {
+    const row = document.createElement("div");
+    row.className = "search-item";
+
+    const title = document.createElement("div");
+    title.className = "search-item-title";
+    title.textContent = item.label || `${item.index}. ${item.display_name || item.name}`;
+
+    const details = document.createElement("div");
+    details.className = "search-item-details";
+    const parts = [
+      item.connection_type || item.type,
+      item.path,
+      item.configured ? "aktif" : null,
+    ].filter(Boolean);
+    details.textContent = parts.join(" · ");
+
+    row.appendChild(title);
+    row.appendChild(details);
+    list.appendChild(row);
+  });
+
+  block.appendChild(list);
+  container.appendChild(block);
+  syncSessionDatastoreContext(data.datastores).catch(() => {});
+}
+
+function renderDatastorePublishedLayers(container, data) {
+  const block = document.createElement("div");
+  block.className = "search-results datastore-published-layers";
+
+  const meta = document.createElement("div");
+  meta.className = "search-meta";
+  meta.textContent = data.message || `${data.layers?.length || 0} yayınlı katman`;
+  block.appendChild(meta);
+
+  if (data.context_hint) {
+    const hint = document.createElement("div");
+    hint.className = "context-hint";
+    hint.textContent = data.context_hint;
+    block.appendChild(hint);
+  }
+
+  const list = document.createElement("div");
+  list.className = "search-list";
+
+  (data.layers || []).forEach((item) => {
+    const row = document.createElement("div");
+    row.className = "search-item";
+
+    const title = document.createElement("div");
+    title.className = "search-item-title";
+    title.textContent = item.label || `${item.index}. ${item.service_name}`;
+
+    const details = document.createElement("div");
+    details.className = "search-item-details";
+    const parts = [
+      item.publish_status,
+      item.feature_count != null ? `${item.feature_count} kayıt` : null,
+      item.service_url,
+    ].filter(Boolean);
+    details.textContent = parts.join(" · ");
+
+    row.appendChild(title);
+    row.appendChild(details);
+    list.appendChild(row);
+  });
+
+  block.appendChild(list);
+  container.appendChild(block);
+}
+
+function renderDatastoreDetail(container, data) {
+  const block = document.createElement("div");
+  block.className = "datastore-detail holo-card";
+
+  const ds = data.datastore || {};
+  const title = document.createElement("div");
+  title.className = "datastore-detail-title";
+  title.textContent = ds.display_name || ds.name || data.message || "Datastore bağlantısı";
+  block.appendChild(title);
+
+  if (ds.name && ds.name !== title.textContent) {
+    const subtitle = document.createElement("div");
+    subtitle.className = "datastore-detail-subtitle";
+    subtitle.textContent = ds.name;
+    block.appendChild(subtitle);
+  }
+
+  const grid = document.createElement("dl");
+  grid.className = "datastore-detail-grid";
+
+  (data.detail_rows || []).forEach((row) => {
+    const dt = document.createElement("dt");
+    dt.textContent = row.label;
+    const dd = document.createElement("dd");
+    dd.textContent = row.value;
+    grid.appendChild(dt);
+    grid.appendChild(dd);
+  });
+
+  if (grid.childNodes.length) {
+    block.appendChild(grid);
+  }
+
+  if (ds.connection_summary) {
+    const connBlock = document.createElement("details");
+    connBlock.className = "datastore-detail-connection";
+
+    const summary = document.createElement("summary");
+    summary.textContent = "Bağlantı dizesi";
+    connBlock.appendChild(summary);
+
+    const code = document.createElement("code");
+    code.className = "datastore-detail-code";
+    code.textContent = ds.connection_summary;
+    connBlock.appendChild(code);
+    block.appendChild(connBlock);
+  }
+
+  if (data.context_hint) {
+    const hint = document.createElement("div");
+    hint.className = "context-hint";
+    hint.textContent = data.context_hint;
+    block.appendChild(hint);
+  }
+
+  container.appendChild(block);
+}
+
+function renderContextSelection(container, data) {
+  const block = document.createElement("div");
+  block.className = "context-selection";
+
+  const title = document.createElement("div");
+  title.className = "context-selection-title";
+  title.textContent = data.message || "Seçim kaydedildi.";
+  block.appendChild(title);
+
+  const datastore = data.datastore;
+  if (datastore?.name) {
+    const meta = document.createElement("div");
+    meta.className = "context-selection-meta";
+    const display = datastore.display_name || datastore.name;
+    meta.textContent = display !== datastore.name ? `${display} · ${datastore.name}` : datastore.name;
+    block.appendChild(meta);
+  }
+
+  if (data.context_hint) {
+    const hint = document.createElement("div");
+    hint.className = "context-hint";
+    hint.textContent = data.context_hint;
+    block.appendChild(hint);
+  }
+
+  container.appendChild(block);
+}
+
+const chatContextState = {
+  datastore: null,
+  layer: null,
+};
+
+function updateChatContextBar(dialogContext) {
+  if (!dialogContext) return;
+
+  if (dialogContext.active_datastore_name) {
+    chatContextState.datastore = {
+      name: dialogContext.active_datastore_name,
+      display_name:
+        dialogContext.active_datastore_display_name ||
+        dialogContext.active_datastore_name,
+      mention_token:
+        dialogContext.active_datastore?.mention_token ||
+        dialogContext.active_datastore_display_name ||
+        dialogContext.active_datastore_name,
+    };
+  }
+
+  if (dialogContext.active_layer_title || dialogContext.active_layer_id) {
+    chatContextState.layer = {
+      id: dialogContext.active_layer_id,
+      title: dialogContext.active_layer_title,
+      mention_token:
+        dialogContext.active_layer?.mention_token ||
+        dialogContext.active_layer_title ||
+        dialogContext.active_layer_id,
+    };
+  }
+
+  renderChatContextBar();
+  refreshRegisteredDbPanel().catch(() => {});
+}
+
+function renderChatContextBar() {
+  if (!chatContextBar) return;
+
+  let visible = false;
+  const defaults = loadDefaultContext();
+
+  if (activeDatastoreChip) {
+    if (chatContextState.datastore) {
+      const label =
+        chatContextState.datastore.display_name || chatContextState.datastore.name;
+      activeDatastoreChip.classList.remove("hidden");
+      datastoreChipWrap?.classList.remove("hidden");
+      activeDatastoreChip.title = chatContextState.datastore.name || label;
+      activeDatastoreChip.innerHTML = `<span class="context-chip-text">${label}</span>`;
+      if (pinDatastoreBtn) {
+        const pinned =
+          defaults?.datastore?.name &&
+          defaults.datastore.name === chatContextState.datastore.name;
+        pinDatastoreBtn.classList.toggle("is-pinned", Boolean(pinned));
+        pinDatastoreBtn.title = pinned ? "Varsayılan datastore" : "Varsayılan datastore yap";
+      }
+      visible = true;
+    } else {
+      activeDatastoreChip.classList.add("hidden");
+      activeDatastoreChip.innerHTML = "";
+      datastoreChipWrap?.classList.add("hidden");
+    }
+  }
+
+  if (activeLayerChip) {
+    if (chatContextState.layer?.title) {
+      const label = chatContextState.layer.title;
+      activeLayerChip.classList.remove("hidden");
+      layerChipWrap?.classList.remove("hidden");
+      activeLayerChip.title = chatContextState.layer.id
+        ? `${label} (${chatContextState.layer.id})`
+        : label;
+      activeLayerChip.innerHTML = `<span class="context-chip-text">${label}</span>`;
+      if (pinLayerBtn) {
+        const pinned =
+          defaults?.layer?.id && defaults.layer.id === chatContextState.layer.id;
+        pinLayerBtn.classList.toggle("is-pinned", Boolean(pinned));
+        pinLayerBtn.title = pinned ? "Varsayılan katman" : "Varsayılan katman yap";
+      }
+      visible = true;
+    } else {
+      activeLayerChip.classList.add("hidden");
+      activeLayerChip.innerHTML = "";
+      layerChipWrap?.classList.add("hidden");
+    }
+  }
+
+  chatContextBar.classList.toggle("hidden", !visible);
+}
+
+function loadDefaultContext() {
+  try {
+    return JSON.parse(localStorage.getItem(DEFAULT_CONTEXT_KEY) || "null");
+  } catch (_err) {
+    return null;
+  }
+}
+
+function saveDefaultContext(patch) {
+  const prev = loadDefaultContext() || {};
+  const next = { ...prev, ...patch };
+  localStorage.setItem(DEFAULT_CONTEXT_KEY, JSON.stringify(next));
+  renderChatContextBar();
+}
+
+async function applyDefaultContextIfNeeded() {
+  const defaults = loadDefaultContext();
+  if (!defaults || !sessionId) return;
+
+  const hasDatastore = Boolean(chatContextState.datastore?.name);
+  const hasLayer = Boolean(chatContextState.layer?.id);
+  if (hasDatastore && hasLayer) return;
+
+  const body = {};
+  if (!hasDatastore && defaults.datastore?.name) {
+    body.datastore_name = defaults.datastore.name;
+  }
+  if (!hasLayer && defaults.layer?.id) {
+    body.layer_id = defaults.layer.id;
+    body.layer_title = defaults.layer.title || "";
+  }
+  if (!body.datastore_name && !body.layer_id) return;
+
+  try {
+    const res = await api(`/api/sessions/${sessionId}/context/apply-defaults`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    if (res.dialog_context) {
+      updateChatContextBar(res.dialog_context);
+    }
+  } catch (_err) {
+    /* varsayılan bağlam isteğe bağlı */
+  }
+}
+
+function insertMentionAtCursor(token) {
+  if (!messageInput || !token) return;
+  const value = messageInput.value;
+  const start = messageInput.selectionStart ?? value.length;
+  const end = messageInput.selectionEnd ?? value.length;
+  const mention = `@${token}`;
+  const needsSpaceBefore = start > 0 && !/\s/.test(value[start - 1]);
+  const prefix = needsSpaceBefore ? " " : "";
+  const next = `${value.slice(0, start)}${prefix}${mention} ${value.slice(end)}`;
+  messageInput.value = next;
+  const cursor = start + prefix.length + mention.length + 1;
+  messageInput.setSelectionRange(cursor, cursor);
+  messageInput.focus();
+  messageInput.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function insertMentionToken(item) {
+  const parsed = parseAtMentionInput(messageInput.value);
+  const token = item.mention_token || item.display_name || item.title || item.name;
+  if (!token) return;
+
+  if (parsed) {
+    const before = messageInput.value.slice(0, parsed.atIndex);
+    const after = messageInput.value.slice(parsed.replaceEnd);
+    messageInput.value = `${before}@${token} ${after}`;
+    const cursor = before.length + token.length + 2;
+    messageInput.setSelectionRange(cursor, cursor);
+  } else {
+    insertMentionAtCursor(token);
+  }
+
+  messageInput.focus();
+  closeContextPicker();
+}
+
+function bindContextChipHandlers() {
+  activeDatastoreChip?.addEventListener("click", () => {
+    const token =
+      chatContextState.datastore?.mention_token || chatContextState.datastore?.display_name;
+    if (token) insertMentionAtCursor(token);
+  });
+  activeLayerChip?.addEventListener("click", () => {
+    const token = chatContextState.layer?.mention_token || chatContextState.layer?.title;
+    if (token) insertMentionAtCursor(token);
+  });
+  pinDatastoreBtn?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (!chatContextState.datastore) return;
+    saveDefaultContext({
+      datastore: {
+        name: chatContextState.datastore.name,
+        display_name: chatContextState.datastore.display_name,
+        mention_token: chatContextState.datastore.mention_token,
+      },
+    });
+    addSystemMessage("Varsayılan datastore kaydedildi.", "info");
+  });
+  pinLayerBtn?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (!chatContextState.layer?.id) return;
+    saveDefaultContext({
+      layer: {
+        id: chatContextState.layer.id,
+        title: chatContextState.layer.title,
+        mention_token: chatContextState.layer.mention_token,
+      },
+    });
+    addSystemMessage("Varsayılan katman kaydedildi.", "info");
+  });
+}
+
+bindContextChipHandlers();
+
+function loadRecentCommands() {
+  try {
+    return JSON.parse(localStorage.getItem("arcgis-recent-cmds") || "[]");
+  } catch (_err) {
+    return [];
+  }
+}
+
+function renderRecentCommands() {
+  if (!recentCommandList) return;
+  const commands = loadRecentCommands();
+  recentCommandList.innerHTML = "";
+  if (!commands.length) {
+    const empty = document.createElement("li");
+    empty.className = "recent-command-empty";
+    empty.textContent = "Henüz komut yok";
+    recentCommandList.appendChild(empty);
+    return;
+  }
+  commands.forEach((text, index) => {
+    const li = document.createElement("li");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `recent-command-btn recent-command-btn-${(index % 4) + 1}`;
+    btn.title = text;
+    btn.textContent = text.length > 72 ? `${text.slice(0, 69)}…` : text;
+    btn.addEventListener("click", () => {
+      messageInput.value = text;
+      messageInput.focus();
+      messageInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    li.appendChild(btn);
+    recentCommandList.appendChild(li);
+  });
+}
+
+async function refreshRegisteredDbPanel() {
+  if (!registeredDbStatus || !registeredDbSection) return;
+  try {
+    const datastoreRef =
+      chatContextState.datastore?.name ||
+      chatContextState.datastore?.display_name ||
+      "";
+    const statusQuery = datastoreRef
+      ? `?datastore=${encodeURIComponent(datastoreRef)}`
+      : "";
+    const status = await api(`/api/publish/registered/status${statusQuery}`);
+    if (!status.enabled) {
+      registeredDbSection.classList.add("hidden");
+      return;
+    }
+    registeredDbSection.classList.remove("hidden");
+
+    const db = status.database || {};
+    const dsName =
+      chatContextState.datastore?.display_name ||
+      chatContextState.datastore?.name ||
+      status.datastore_name ||
+      "—";
+    const dbKnown = Boolean(db.host && db.database);
+    const dbLine = db.connected
+      ? `DB: ${db.host}/${db.database} · ${db.user || "?"}`
+      : dbKnown
+        ? `DB: ${db.host}/${db.database} · ${db.user || "?"} (şifre ArcGIS'te)`
+        : db.note || db.error || "DB bağlantısı yok";
+
+    const statusClass = db.connected || (dbKnown && db.password_protected) ? "ok" : db.error ? "warn" : "warn";
+    registeredDbStatus.className = `registered-db-status ${statusClass}`;
+    registeredDbStatus.textContent = `DS: ${dsName} · ${dbLine}`;
+
+    if (registeredLayerList) {
+      registeredLayerList.innerHTML = "";
+      const datastoreRef = chatContextState.datastore?.name || status.datastore_name || "";
+      let layers = [];
+      let layerError = null;
+      if (datastoreRef) {
+        try {
+          const layerData = await api(
+            `/api/publish/registered/layers?datastore=${encodeURIComponent(datastoreRef)}`
+          );
+          layers = layerData.layers || [];
+          layerError = layerData.error || null;
+        } catch (layerErr) {
+          layerError = layerErr.message;
+        }
+      }
+      if (layerError) {
+        const li = document.createElement("li");
+        li.className = "registered-layer-error";
+        const friendly = layerError.startsWith("HTTP ")
+          ? "Yerel kayıt defteri DB bağlantısı kurulamadı (DB_HOST/DB_NAME)."
+          : layerError;
+        li.textContent = `Katman listesi: ${friendly}`;
+        registeredLayerList.appendChild(li);
+      } else if (!layers.length) {
+        const li = document.createElement("li");
+        li.textContent = "Yayınlı katman yok";
+        registeredLayerList.appendChild(li);
+      } else {
+        layers.slice(0, 8).forEach((layer) => {
+          const li = document.createElement("li");
+          li.innerHTML = `<strong>${layer.service_name || layer.table_name}</strong><span class="registered-layer-meta">${layer.publish_status || "—"} · ${layer.feature_count ?? 0} kayıt</span>`;
+          registeredLayerList.appendChild(li);
+        });
+      }
+    }
+  } catch (err) {
+    registeredDbSection.classList.remove("hidden");
+    registeredDbStatus.className = "registered-db-status error";
+    registeredDbStatus.textContent = `Kayıtlı DB durumu alınamadı: ${err.message}`;
+  }
+}
+
+const contextPickerState = {
+  open: false,
+  mode: "prefix",
+  kind: null,
+  query: "",
+  items: [],
+  activeIndex: 0,
+  requestId: 0,
+  loading: false,
+};
+
+let contextPickerTimer = null;
+
+function parseAtMentionInput(value) {
+  const text = String(value || "");
+  const match = text.match(/(?:^|\s)@([^\s@]*)$/);
+  if (!match) return null;
+  const query = match[1] || "";
+  const atIndex = text.lastIndexOf(`@${query}`);
+  return {
+    kind: "mention",
+    prefix: "@",
+    query,
+    atIndex,
+    replaceEnd: text.length,
+  };
+}
+
+function parsePickerInput(value) {
+  const match = String(value || "").match(/^([ld]):\s*(.*)$/i);
+  if (!match) return null;
+  return {
+    kind: match[1].toLowerCase() === "l" ? "layer" : "datastore",
+    prefix: `${match[1].toLowerCase()}:`,
+    query: (match[2] || "").trim(),
+  };
+}
+
+function closeContextPicker() {
+  contextPickerState.open = false;
+  contextPickerState.mode = "prefix";
+  contextPickerState.activeIndex = 0;
+  if (contextPicker) {
+    contextPicker.classList.add("hidden");
+    contextPickerList.innerHTML = "";
+  }
+}
+
+function resolvePickerDisplayFromCommand(text) {
+  const parsed = parsePickerInput(text);
+  if (!parsed?.query || !contextPickerState.items.length) {
+    return null;
+  }
+  if (contextPickerState.kind && parsed.kind !== contextPickerState.kind) {
+    return null;
+  }
+
+  const query = parsed.query;
+  let item = null;
+  if (/^\d+$/.test(query)) {
+    const index = Number(query);
+    item =
+      contextPickerState.items.find((entry) => Number(entry.index) === index) ||
+      contextPickerState.items[index - 1];
+  } else {
+    const norm = query.toLowerCase();
+    item = contextPickerState.items.find((entry) => {
+      const values = [
+        entry.title,
+        entry.name,
+        entry.display_name,
+        entry.id,
+      ]
+        .filter(Boolean)
+        .map((value) => String(value).toLowerCase());
+      return values.some((value) => value.includes(norm) || norm.includes(value));
+    });
+  }
+
+  if (!item) return null;
+  return buildPickerDisplayMessage(item, parsed.kind);
+}
+
+function formatPickerItemLabel(item, kind) {
+  if (kind === "datastore") {
+    return item.label || `${item.index}. ${item.display_name || item.name}`;
+  }
+  const title = item.title || item.name || "(İsimsiz)";
+  const meta = [item.type, item.owner && `@${item.owner}`].filter(Boolean).join(" · ");
+  return `${item.index}. ${title}${meta ? ` — ${meta}` : ""}`;
+}
+
+function buildPickerDisplayMessage(item, kind) {
+  if (kind === "layer") {
+    const title = item.title || item.name || "Katman";
+    const meta = [item.type, item.owner && `@${item.owner}`].filter(Boolean).join(" · ");
+    return meta ? `Katman seçildi: ${title} (${meta})` : `Katman seçildi: ${title}`;
+  }
+
+  const label = item.display_name || item.name || "Datastore";
+  return `Datastore seçildi: ${label}`;
+}
+
+function buildPickerCommand(item, kind) {
+  const prefix = kind === "layer" ? "l:" : "d:";
+  const token = item.index ?? (kind === "layer" ? item.id : item.name);
+  return `${prefix}${token}`;
+}
+
+function setContextPickerLoading(loading) {
+  if (!contextPickerList) return;
+  contextPickerState.loading = loading;
+  if (contextPicker) {
+    contextPicker.classList.toggle("is-loading", loading);
+  }
+  if (loading) {
+    contextPickerList.innerHTML = `
+      <li class="context-picker-loading" aria-live="polite">
+        <span class="picker-spinner" aria-hidden="true"></span>
+        <span>Liste yükleniyor…</span>
+      </li>`;
+  }
+}
+
+function renderContextPickerList() {
+  if (!contextPicker || !contextPickerList) return;
+
+  contextPickerList.innerHTML = "";
+  let lastSection = null;
+
+  contextPickerState.items.forEach((item, index) => {
+    if (contextPickerState.mode === "mention" && item.section && item.section !== lastSection) {
+      const section = document.createElement("li");
+      section.className = "context-picker-section";
+      section.textContent =
+        item.section === "active"
+          ? "Aktif bağlam"
+          : item.section === "layer"
+            ? "Katmanlar"
+            : "Datastore";
+      contextPickerList.appendChild(section);
+      lastSection = item.section;
+    }
+
+    const li = document.createElement("li");
+    li.className = "context-picker-item";
+    if (index === contextPickerState.activeIndex) {
+      li.classList.add("active");
+    }
+    if (item.active) {
+      li.classList.add("is-active-context");
+    }
+    li.setAttribute("role", "option");
+    li.dataset.index = String(index);
+
+    const titleEl = document.createElement("span");
+    titleEl.className = "context-picker-item-title";
+    if (contextPickerState.mode === "mention") {
+      titleEl.textContent = item.label || item.mention_token || item.title || item.name;
+    } else if (contextPickerState.kind === "datastore") {
+      titleEl.textContent = `${item.index}. ${item.display_name || item.name}`;
+    } else {
+      titleEl.textContent = `${item.index}. ${item.title || item.name || "(İsimsiz)"}`;
+    }
+
+    const metaEl = document.createElement("span");
+    metaEl.className = "context-picker-item-meta";
+    if (contextPickerState.mode === "mention") {
+      const parts =
+        item.kind === "datastore"
+          ? ["Datastore", item.path, item.active ? "aktif" : null]
+          : ["Katman", item.type, item.owner && `@${item.owner}`, item.active ? "aktif" : null];
+      metaEl.textContent = parts.filter(Boolean).join(" · ");
+    } else if (contextPickerState.kind === "datastore") {
+      const parts = [item.connection_type || item.type, item.path].filter(Boolean);
+      metaEl.textContent = parts.join(" · ");
+    } else {
+      const parts = [item.type, item.owner && `@${item.owner}`].filter(Boolean);
+      metaEl.textContent = parts.join(" · ");
+    }
+
+    li.appendChild(titleEl);
+    if (metaEl.textContent) {
+      li.appendChild(metaEl);
+    }
+
+    li.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      contextPickerState.activeIndex = index;
+      applyContextPickerSelection();
+    });
+
+    contextPickerList.appendChild(li);
+  });
+}
+
+function openContextPicker(kind, query) {
+  if (!contextPicker || !sessionId) return;
+
+  contextPickerState.open = true;
+  contextPickerState.kind = kind;
+  contextPickerState.mode = kind === "mention" ? "mention" : "prefix";
+  contextPickerState.query = query;
+  contextPickerState.items = [];
+  contextPicker.classList.remove("hidden");
+  contextPickerHeader.textContent =
+    kind === "mention"
+      ? "Bağlam seçici (@)"
+      : kind === "layer"
+        ? "Katman seçici (l:)"
+        : "Datastore seçici (d:)";
+  setContextPickerLoading(true);
+
+  if (contextPickerTimer) {
+    clearTimeout(contextPickerTimer);
+  }
+
+  contextPickerTimer = setTimeout(() => {
+    refreshContextPicker().catch((err) => {
+      setContextPickerLoading(false);
+      contextPickerHeader.textContent = `Liste alınamadı: ${err.message}`;
+      if (contextPickerList) {
+        contextPickerList.innerHTML = `<li class="context-picker-empty">${err.message}</li>`;
+      }
+    });
+  }, 120);
+}
+
+async function refreshContextPicker() {
+  if (!contextPickerState.open || !sessionId) return;
+
+  setContextPickerLoading(true);
+  const requestId = ++contextPickerState.requestId;
+  const kindToken =
+    contextPickerState.kind === "mention"
+      ? "@"
+      : contextPickerState.kind === "layer"
+        ? "l"
+        : "d";
+  const params = new URLSearchParams({
+    kind: kindToken,
+    q: contextPickerState.query || "",
+  });
+
+  try {
+    const data = await api(`/api/sessions/${sessionId}/picker?${params.toString()}`);
+    if (!contextPickerState.open || requestId !== contextPickerState.requestId) return;
+
+    contextPickerState.items = data.items || [];
+    if (contextPickerState.activeIndex >= contextPickerState.items.length) {
+      contextPickerState.activeIndex = 0;
+    }
+
+    const total = data.total ?? contextPickerState.items.length;
+    contextPickerHeader.textContent =
+      contextPickerState.kind === "mention"
+        ? `Bağlam seçici · ${contextPickerState.items.length}/${total}`
+        : contextPickerState.kind === "layer"
+          ? `Katman seçici · ${contextPickerState.items.length}/${total}`
+          : `Datastore seçici · ${contextPickerState.items.length}/${total}`;
+
+    setContextPickerLoading(false);
+    if (!contextPickerState.items.length) {
+      contextPickerList.innerHTML = `<li class="context-picker-empty">Sonuç bulunamadı</li>`;
+      return;
+    }
+    renderContextPickerList();
+  } catch (err) {
+    if (requestId !== contextPickerState.requestId) return;
+    setContextPickerLoading(false);
+    throw err;
+  }
+}
+
+function applyContextPickerSelection() {
+  const item = contextPickerState.items[contextPickerState.activeIndex];
+  if (!item || !contextPickerState.open) return false;
+
+  if (contextPickerState.mode === "mention") {
+    insertMentionToken(item);
+    return true;
+  }
+
+  const command = buildPickerCommand(item, contextPickerState.kind);
+  const displayText = buildPickerDisplayMessage(item, contextPickerState.kind);
+  closeContextPicker();
+  messageInput.value = "";
+  sendMessage(command, { displayText });
+  return true;
+}
+
+function handleContextPickerKeydown(event) {
+  if (!contextPickerState.open) return false;
+
+  if (event.key === "ArrowDown") {
+    event.preventDefault();
+    if (!contextPickerState.items.length) return true;
+    contextPickerState.activeIndex =
+      (contextPickerState.activeIndex + 1) % contextPickerState.items.length;
+    renderContextPickerList();
+    return true;
+  }
+
+  if (event.key === "ArrowUp") {
+    event.preventDefault();
+    if (!contextPickerState.items.length) return true;
+    contextPickerState.activeIndex =
+      (contextPickerState.activeIndex - 1 + contextPickerState.items.length) %
+      contextPickerState.items.length;
+    renderContextPickerList();
+    return true;
+  }
+
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeContextPicker();
+    return true;
+  }
+
+  if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    if (contextPickerState.items.length) {
+      applyContextPickerSelection();
+    } else if (contextPickerState.mode === "prefix") {
+      closeContextPicker();
+      sendMessage();
+    } else {
+      closeContextPicker();
+    }
+    return true;
+  }
+
+  return false;
 }
 
 function handleAssistantResponse(data) {
@@ -1969,6 +3527,10 @@ function handleAssistantResponse(data) {
 
 async function handleAssistantResponseAsync(data, options = {}) {
   updatePhase(data.phase);
+
+  if (data.dialog_context) {
+    updateChatContextBar(data.dialog_context);
+  }
 
   const messageText = data.message || "";
   let bubble;
@@ -2103,6 +3665,25 @@ async function handleAssistantResponseAsync(data, options = {}) {
     renderSearchResults(bubble, data);
   }
 
+  if (data.type === "datastore_list" && data.datastores) {
+    renderDatastoreList(bubble, data);
+  }
+
+  if (data.type === "datastore_published_layers") {
+    renderDatastorePublishedLayers(bubble, data);
+  }
+
+  if (data.type === "datastore_detail") {
+    renderDatastoreDetail(bubble, data);
+  }
+
+  if (data.type === "layer_selected" || data.type === "datastore_selected") {
+    renderContextSelection(bubble, data);
+    if (data.dialog_context) {
+      updateChatContextBar(data.dialog_context);
+    }
+  }
+
   if (data.type === "item_detail" && data.item) {
     renderItemDetail(bubble, data);
   }
@@ -2169,9 +3750,17 @@ async function handleAssistantResponseAsync(data, options = {}) {
 
   if (data.confirmation && data.confirmation.question) {
     pendingQuestion = data.confirmation.question;
-    renderQuestion(bubble, data.confirmation.question, (selectedId) => {
-      handleConfirmation(selectedId);
-    });
+    if (data.confirmation.question.id === "publish_action") {
+      renderPublishConfirmation(bubble, data.confirmation, (selectedId) => {
+        handleConfirmation(selectedId);
+      }).catch((err) => {
+        addSystemMessage(`Yayın seçenekleri yüklenemedi: ${err.message}`, "error");
+      });
+    } else {
+      renderQuestion(bubble, data.confirmation.question, (selectedId) => {
+        handleConfirmation(selectedId);
+      });
+    }
   }
 
   if (data.type === "ready_to_publish") {
@@ -2234,7 +3823,7 @@ async function handleConfirmation(selectedId) {
       return;
     }
 
-    if (selectedId === "arcgis" || selectedId === "postgis" || selectedId === "append") {
+    if (selectedId === "arcgis" || selectedId === "postgis" || selectedId === "registered_db" || selectedId === "append") {
       const data = await api(`/api/sessions/${sessionId}/confirm`, {
         method: "POST",
         body: JSON.stringify({ action: "approve", publish_mode: selectedId }),
@@ -2263,12 +3852,22 @@ async function publishSchema(publishMode) {
 
     updatePhase(data.phase);
     const imported = data.imported_count ? ` (${data.imported_count} kayıt aktarıldı)` : "";
-    addSystemMessage(`Katman başarıyla yayınlandı!${imported}`, "success");
+    const liveSync = data.live_sync ? " Canlı DB senkronu aktif — yeni kayıtlar web'de anında görünür." : "";
+    addSystemMessage(`Katman başarıyla yayınlandı!${imported}${liveSync}`, "success");
+
+    if (data.message) {
+      addSystemMessage(data.message, data.live_sync ? "success" : "info");
+    }
 
     const urlEl = document.createElement("div");
     urlEl.className = "service-url";
-    urlEl.innerHTML = `Servis URL: <a href="${data.service_url}" target="_blank">${data.service_url}</a>`;
-    chatMessages.appendChild(urlEl);
+    if (data.service_url) {
+      urlEl.innerHTML = `Servis URL: <a href="${data.service_url}" target="_blank">${data.service_url}</a>`;
+      chatMessages.appendChild(urlEl);
+    } else if (data.publish_status === "pending_service" || data.publish_status === "db_only") {
+      urlEl.innerHTML = "Servis URL henüz yok — veri PostGIS'te hazır. ArcGIS Pro ile referanslı yayın tamamlanmalı.";
+      chatMessages.appendChild(urlEl);
+    }
     scrollToBottom();
   } catch (err) {
     addSystemMessage(`Yayınlama hatası: ${err.message}`, "error");
@@ -2350,9 +3949,14 @@ async function presentLocalUiReply(message) {
   });
 }
 
-async function sendMessage(fromVoiceText) {
-  const text = (typeof fromVoiceText === "string" ? fromVoiceText : messageInput.value).trim();
+async function sendMessage(fromVoiceText, options = {}) {
+  const isPickerString = typeof fromVoiceText === "string";
+  const text = (isPickerString ? fromVoiceText : messageInput.value).trim();
+  const displayText =
+    options.displayText || resolvePickerDisplayFromCommand(text) || text;
   if (!text || isLoading || !sessionId) return null;
+
+  closeContextPicker();
 
   const localUi = await tryLocalUiCommand(text);
   if (localUi?.handled) {
@@ -2361,10 +3965,12 @@ async function sendMessage(fromVoiceText) {
       await sound.playSend().catch(() => {});
     }
     flashCommand();
-    sessionTimeline.push("user", timelineLabel(text));
     messageInput.value = "";
-    addMessage("user", text);
+    addMessage("user", displayText);
+    maybeUpdateChatTitleFromUser(displayText);
     await presentLocalUiReply(localUi.message);
+    syncSessionIndexEntry();
+    await refreshChatSessionList();
     telemetry.log("Yerel UI komutu");
     if (liveDialog?.shouldResumeAfterReply?.() && !liveDialog.listening) {
       await liveDialog.resumeAfterAssistantReply();
@@ -2380,11 +3986,11 @@ async function sendMessage(fromVoiceText) {
 
   flashCommand();
   setLoading(true);
-  sessionTimeline.push("user", timelineLabel(text));
   messageInput.value = "";
-  addMessage("user", text);
+  addMessage("user", displayText);
+  maybeUpdateChatTitleFromUser(displayText);
 
-  const loadingBubble = addMessage("assistant", "Sistem yanıt veriyor");
+  const loadingBubble = addMessage("assistant", "");
   loadingBubble.classList.add("loading-dots");
 
   const start = performance.now();
@@ -2397,6 +4003,8 @@ async function sendMessage(fromVoiceText) {
     loadingBubble.parentElement.remove();
     rememberRecentCommand(text);
     await handleAssistantResponseAsync(data, { latencyMs: performance.now() - start });
+    syncSessionIndexEntry();
+    await refreshChatSessionList();
     return data;
   } catch (err) {
     loadingBubble.parentElement.remove();
@@ -2414,8 +4022,6 @@ async function sendMessage(fromVoiceText) {
     }
   }
 }
-
-let liveDialog = null;
 
 async function initSession() {
   setLoading(true);
@@ -2444,19 +4050,43 @@ async function initSession() {
     }
 
     let data = null;
+    let skipGreeting = false;
     const savedId = localStorage.getItem("arcgis-session-id");
     if (savedId) {
       try {
-        await api(`/api/sessions/${savedId}`);
+        const info = await api(`/api/sessions/${savedId}`);
         sessionId = savedId;
-        data = { session_id: savedId, phase: "chatting", message: "Önceki oturum devam ediyor." };
-        telemetry.log("Bellekteki oturum yenilendi");
+        rememberSessionId(sessionId);
+        updatePhase(info.phase);
+        if (info.dialog_context) {
+          updateChatContextBar(info.dialog_context);
+        }
+        if (renderTranscript(info.transcript)) {
+          updateChatTitle(info.title);
+          skipGreeting = true;
+          data = { session_id: savedId, phase: info.phase };
+          telemetry.log("Önceki sohbet yüklendi");
+        } else {
+          data = {
+            session_id: savedId,
+            phase: info.phase,
+            message: "Önceki oturum devam ediyor.",
+          };
+          telemetry.log("Bellekteki oturum yenilendi");
+        }
       } catch (_memErr) {
         try {
           const resumed = await api(`/api/sessions/resume/${savedId}`, { method: "POST" });
           sessionId = resumed.session_id;
           rememberSessionId(sessionId);
           updatePhase(resumed.phase);
+          if (resumed.dialog_context) {
+            updateChatContextBar(resumed.dialog_context);
+          }
+          if (renderTranscript(resumed.transcript)) {
+            updateChatTitle(resumed.title);
+            skipGreeting = true;
+          }
           data = {
             session_id: resumed.session_id,
             phase: resumed.phase,
@@ -2482,20 +4112,30 @@ async function initSession() {
     updatePhase(data.phase);
     if (data.type === "session_resumed") {
       applySessionResume(data);
+      if (data.session_resume?.transcript?.length) {
+        skipGreeting = true;
+      }
     }
-    const bubble = addMessage("assistant", "");
-    bubble.classList.add("decode-target");
-    try {
-      await presentAssistantMessage(bubble, data.message, { live: false, speak: speech.enabled });
-    } catch (err) {
-      setVoiceStatus(`TTS: ${err.message || "OpenAI bağlantı hatası"}`);
+    if (!skipGreeting) {
+      const bubble = addMessage("assistant", "");
+      bubble.classList.add("decode-target");
+      try {
+        await presentAssistantMessage(bubble, data.message, { live: false, speak: speech.enabled });
+      } catch (err) {
+        setVoiceStatus(`TTS: ${err.message || "OpenAI bağlantı hatası"}`);
+      }
     }
-    sessionTimeline.push("system", data.type === "session_resumed" ? "Oturum devam etti" : "Oturum başladı");
 
     if (liveDialog && localStorage.getItem("arcgis-live-dialog") === "1") {
       telemetry.log("Canlı diyalog başlatılıyor");
       await liveDialog.startDialogue();
     }
+
+    if (sessionId) {
+      syncSessionIndexEntry({ title: chatTitle?.textContent || "Yeni sohbet" });
+    }
+    await applyDefaultContextIfNeeded();
+    await refreshChatSessionList();
   } catch (err) {
     addSystemMessage(
       `API bağlantısı kurulamadı: ${err.message}. Python backend çalışıyor mu?`,
@@ -2512,8 +4152,9 @@ function rememberRecentCommand(text) {
   try {
     const key = "arcgis-recent-cmds";
     const prev = JSON.parse(localStorage.getItem(key) || "[]");
-    const next = [text, ...prev.filter((item) => item !== text)].slice(0, 5);
+    const next = [text, ...prev.filter((item) => item !== text)].slice(0, 8);
     localStorage.setItem(key, JSON.stringify(next));
+    renderRecentCommands();
   } catch (_err) {
     /* ignore */
   }
@@ -2539,6 +4180,34 @@ function initCommandPalette() {
       hint: "Portal arama",
       keywords: "portal arama katman hunat",
       run: () => sendMessage("hunat yollarını portalda ara"),
+    },
+    {
+      id: "mahalle-hunat-border",
+      label: "Hunat mahalle sınırı",
+      hint: "Mahalle",
+      keywords: "mahalle sinir hunat harita",
+      run: () => sendMessage("Hunat mahallesi sınırını haritada göster"),
+    },
+    {
+      id: "mahalle-hunat-eczane",
+      label: "Hunat eczaneleri",
+      hint: "Mahalle POI",
+      keywords: "mahalle eczane hunat poi",
+      run: () => sendMessage("Hunat mahallesindeki eczaneleri göster"),
+    },
+    {
+      id: "mahalle-erciyesevler-market",
+      label: "Erciyesevler marketler",
+      hint: "Mahalle POI",
+      keywords: "mahalle market erciyesevler",
+      run: () => sendMessage("Erciyesevler mahallesindeki marketleri göster"),
+    },
+    {
+      id: "mahalle-kazimkarabekir",
+      label: "Kazımkarabekir mahalle sınırı",
+      hint: "Mahalle",
+      keywords: "mahalle kazim karabekir sinir",
+      run: () => sendMessage("Kazımkarabekir mahallesi sınırını haritada göster"),
     },
     {
       id: "spatial-long",
@@ -2673,6 +4342,12 @@ function initCommandPalette() {
 }
 
 async function runBootAndStart() {
+  const cfg = await loadAppConfig();
+  initServerSettings();
+  if (cfg?.needsSetup || cfg?.isFirstRun) {
+    setTimeout(() => openServerSettingsModal(), 400);
+  }
+
   const bootOverlay = document.getElementById("bootOverlay");
   const bootLines = document.getElementById("bootLines");
   const bootProgressBar = document.getElementById("bootProgressBar");
@@ -2724,9 +4399,28 @@ async function runBootAndStart() {
   });
 
   await initSession();
+  renderRecentCommands();
+  refreshRegisteredDbPanel().catch(() => {});
 }
 
 sendBtn.addEventListener("click", sendMessage);
+
+if (newChatBtn) {
+  newChatBtn.addEventListener("click", startNewChat);
+}
+
+document.querySelectorAll(".starter-chip").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const prompt = btn.dataset.prompt || "";
+    if (prompt === "l:") {
+      messageInput.value = "l:";
+      messageInput.dispatchEvent(new Event("input", { bubbles: true }));
+      messageInput.focus();
+      return;
+    }
+    sendMessage(prompt);
+  });
+});
 
 if (excelUploadBtn && excelFileInput) {
   excelUploadBtn.addEventListener("click", () => {
@@ -2740,7 +4434,7 @@ if (excelUploadBtn && excelFileInput) {
 
     setLoading(true);
     addMessage("user", `Veri yüklendi: ${file.name}`);
-    sessionTimeline.push("user", `Veri: ${file.name}`);
+    maybeUpdateChatTitleFromUser(file.name);
 
     try {
       const data = await uploadExcelFile(file);
@@ -2821,7 +4515,8 @@ if (soundToggleBtn) {
   soundToggleBtn.addEventListener("click", async () => {
     const enabled = sound.toggle();
     soundToggleBtn.classList.toggle("muted", !enabled);
-    soundToggleBtn.textContent = enabled ? "🔊" : "🔇";
+    soundToggleBtn.setAttribute("aria-pressed", enabled ? "true" : "false");
+    soundToggleBtn.title = enabled ? "Ses efektleri" : "Ses efektleri kapalı";
     if (enabled) {
       await sound.unlock().catch(() => {});
       await sound.test().catch(() => {});
@@ -2846,7 +4541,47 @@ if (ttsToggleBtn) {
   });
 }
 
+messageInput.addEventListener("input", () => {
+  const value = messageInput.value;
+  const prefixParsed = parsePickerInput(value);
+  if (prefixParsed && /^[ld]:/i.test(value)) {
+    if (contextPickerState.open && contextPickerState.kind === prefixParsed.kind) {
+      contextPickerState.query = prefixParsed.query;
+      if (contextPickerTimer) clearTimeout(contextPickerTimer);
+      contextPickerTimer = setTimeout(() => {
+        refreshContextPicker().catch((err) => {
+          contextPickerHeader.textContent = `Liste alınamadı: ${err.message}`;
+        });
+      }, 120);
+      return;
+    }
+    openContextPicker(prefixParsed.kind, prefixParsed.query);
+    return;
+  }
+
+  const mentionParsed = parseAtMentionInput(value);
+  if (mentionParsed) {
+    if (contextPickerState.open && contextPickerState.kind === "mention") {
+      contextPickerState.query = mentionParsed.query;
+      if (contextPickerTimer) clearTimeout(contextPickerTimer);
+      contextPickerTimer = setTimeout(() => {
+        refreshContextPicker().catch((err) => {
+          contextPickerHeader.textContent = `Liste alınamadı: ${err.message}`;
+        });
+      }, 120);
+      return;
+    }
+    openContextPicker("mention", mentionParsed.query);
+    return;
+  }
+
+  closeContextPicker();
+});
+
 messageInput.addEventListener("keydown", (e) => {
+  if (handleContextPickerKeydown(e)) {
+    return;
+  }
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
     sendMessage();

@@ -565,6 +565,22 @@ def default_road_layer_schema(service_name: str) -> dict[str, Any]:
     }
 
 
+def default_building_layer_schema(service_name: str) -> dict[str, Any]:
+    """OSM bina katmanı için varsayılan şema."""
+    return {
+        "service_name": service_name,
+        "layer_name": service_name,
+        "geometry_type": "esriGeometryPolygon",
+        "fields": [
+            {"name": "ad", "type": "esriFieldTypeString", "alias": "Ad"},
+            {"name": "bina_tipi", "type": "esriFieldTypeString", "alias": "Bina Tipi"},
+            {"name": "kat", "type": "esriFieldTypeString", "alias": "Kat"},
+            {"name": "adres", "type": "esriFieldTypeString", "alias": "Adres"},
+            {"name": "osm_id", "type": "esriFieldTypeString", "alias": "OSM ID"},
+        ],
+    }
+
+
 def pois_to_layer_features(pois: list[PoiRecord]) -> list[dict[str, Any]]:
     """POI kayıtlarını ArcGIS edit_features formatına dönüştürür."""
     features: list[dict[str, Any]] = []
@@ -682,6 +698,16 @@ POI_SKIP_KEYWORDS = (
     "sql",
     "sorgu",
     "filtre",
+    "tasarla",
+    "tasarlayalim",
+    "olustur",
+    "oluştur",
+    "datastore",
+    "alanlari olsun",
+    "alanları olsun",
+    "sema",
+    "şema",
+    "schema",
 )
 
 # Kayseri / Melikgazi ilçesi mahalleleri — sabit referans listesi
@@ -990,10 +1016,23 @@ def parse_place_nav_intent(text: str) -> Optional[dict[str, Any]]:
 
 def parse_map_point_intent(text: str) -> Optional[dict[str, Any]]:
     """Metinden haritaya tek nokta koyma niyetini çıkarır."""
+    from dialog_context_manager import parse_layer_design_intent
+
+    if parse_layer_design_intent(text):
+        return None
+
     lowered = text.lower()
-    has_point = "nokta" in lowered or "merkez" in lowered or "pin" in lowered
+    if "katman" in lowered and any(
+        marker in lowered for marker in ("tasarla", "olustur", "oluştur", "datastore", "alanlari", "alanları")
+    ):
+        return None
+
+    has_point = bool(re.search(r"\bnokta\w*\b", lowered)) or "merkez" in lowered or "pin" in lowered
+    point_action_words = ("koy", "ekle", "goster", "göster", "isaretle", "işaretle")
+    has_point_action = any(re.search(rf"\b{re.escape(word)}\b", lowered) for word in point_action_words)
+    has_at_action = bool(re.search(r"\bat\b", lowered))
     has_action = any(keyword in lowered for keyword in MAP_POINT_KEYWORDS) or (
-        has_point and any(word in lowered for word in ("koy", "ekle", "at", "goster", "göster", "isaretle", "işaretle"))
+        has_point and (has_point_action or has_at_action)
     )
     if not has_action:
         return None

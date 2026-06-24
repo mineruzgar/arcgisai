@@ -12,6 +12,7 @@ build/
 # Node / Electron
 node_modules/
 desktop/node_modules/
+desktop/dist/
 
 # OS
 .DS_Store

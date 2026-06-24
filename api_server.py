@@ -1,7 +1,7 @@
 """FastAPI backend — Electron masaüstü uygulaması için REST API."""
 
 import json
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -10,31 +10,40 @@ from pydantic import BaseModel, Field, model_validator
 
 from chat_manager import (
     answer_question,
+    apply_session_context_defaults,
     confirm_schema,
     create_session,
     get_session,
+    list_active_sessions,
     confirm_append_with_mapping,
     confirm_excel_columns,
     confirm_excel_coordinates,
     process_excel_upload,
     publish_session_schema,
+    get_picker_options,
+    remember_datastore_items_context,
+    remember_portal_items_context,
     send_message,
+    session_dialog_context_payload,
 )
 from commands_manager import list_saved_commands
 from session_store import (
+    build_conversation_transcript,
     list_saved_sessions,
     restore_latest_session,
     restore_session_from_disk,
     save_session_to_disk,
     session_resume_payload,
+    session_title,
 )
 from excel_manager import ExcelImportError
 from report_manager import ReportError, build_preview_report_pdf
-from mahalle_manager import build_local_geojson_file, list_local_mahalle_names
+from mahalle_manager import build_all_mahalle_reference_layer, build_local_geojson_file, list_local_mahalle_names
 from db_manager import DatabaseError
 from filter_manager import preview_min_length_filter, publish_min_length_filter
 from gis_ops_manager import (
     GisOpsError,
+    apply_layer_thematic_renderer,
     export_layer_geojson,
     get_field_breakdown,
     get_layer_operational_summary,
@@ -52,6 +61,14 @@ from gis_manager import (
     query_feature_layer,
     search_portal_items,
     update_layer_field,
+)
+from config import get_registered_publish_config
+from registered_publish_manager import (
+    RegisteredPublishError,
+    get_registered_publish_config_payload,
+    get_registered_publish_status,
+    list_server_datastores,
+    update_registered_datastore,
 )
 from llm_manager import SchemaValidationError
 from poi_manager import (
@@ -96,7 +113,26 @@ class ConfirmRequest(BaseModel):
 
 
 class PublishRequest(BaseModel):
-    publish_mode: str = Field(..., pattern="^(arcgis|postgis)$")
+    publish_mode: str = Field(..., pattern="^(arcgis|postgis|registered_db)$")
+
+
+class RegisteredConfigUpdateRequest(BaseModel):
+    datastore_name: str = Field(..., min_length=1)
+    enable_mode: bool = True
+
+
+class SessionDatastoreContextRequest(BaseModel):
+    datastores: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class SessionLayerContextRequest(BaseModel):
+    items: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class SessionContextDefaultsRequest(BaseModel):
+    datastore_name: Optional[str] = None
+    layer_id: Optional[str] = None
+    layer_title: Optional[str] = None
 
 
 class AppendConfirmRequest(BaseModel):
@@ -135,6 +171,7 @@ class ReportPreviewRequest(BaseModel):
     rows: list[dict] = Field(default_factory=list)
     stats: Optional[dict] = None
     map_note: Optional[str] = None
+    map_preview: Optional[dict[str, Any]] = None
 
 
 class LayerQueryRequest(BaseModel):
@@ -142,6 +179,12 @@ class LayerQueryRequest(BaseModel):
     layer: int = Field(default=0, ge=0)
     limit: int = Field(default=50, ge=1, le=100)
     count_only: bool = False
+
+
+class ThematicRendererRequest(BaseModel):
+    field: str = Field(..., min_length=1)
+    layer: int = Field(default=0, ge=0)
+    where: str = "1=1"
 
 
 class LayerSeedRequest(BaseModel):
@@ -260,11 +303,37 @@ def new_session():
     return {
         "session_id": session.id,
         "phase": session.phase.value,
+        "title": session_title(session),
+        "updated_at": session.updated_at,
         "message": (
             "Merhaba. Ben coğrafi veri asistanınız, "
             "Size nasıl yardımcı olabilirim?"
         ),
     }
+
+
+@app.get("/api/sessions")
+def list_sessions():
+    active = {item["session_id"]: item for item in list_active_sessions()}
+    for item in list_saved_sessions():
+        session_id = item.get("session_id")
+        if not session_id or session_id in active:
+            continue
+        active[session_id] = {
+            "session_id": session_id,
+            "title": item.get("title"),
+            "phase": item.get("phase"),
+            "message_count": item.get("message_count", 0),
+            "updated_at": item.get("saved_at"),
+            "created_at": item.get("saved_at"),
+            "persisted": True,
+        }
+    sessions = sorted(
+        active.values(),
+        key=lambda item: item.get("updated_at") or "",
+        reverse=True,
+    )
+    return {"sessions": sessions}
 
 
 @app.get("/api/sessions/saved")
@@ -286,7 +355,9 @@ def resume_latest_saved_session():
         session = restore_latest_session()
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return session_resume_payload(session)
+    payload = session_resume_payload(session)
+    payload["dialog_context"] = session_dialog_context_payload(session)
+    return payload
 
 
 @app.post("/api/sessions/resume/{session_id}")
@@ -295,7 +366,9 @@ def resume_saved_session(session_id: str):
         session = restore_session_from_disk(session_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return session_resume_payload(session)
+    payload = session_resume_payload(session)
+    payload["dialog_context"] = session_dialog_context_payload(session)
+    return payload
 
 
 @app.get("/api/sessions/{session_id}")
@@ -311,6 +384,9 @@ def session_info(session_id: str):
         "schema": session.schema,
         "publish_mode": session.publish_mode,
         "message_count": len(session.messages),
+        "title": session_title(session),
+        "transcript": build_conversation_transcript(session),
+        "dialog_context": session_dialog_context_payload(session),
     }
 
 
@@ -407,6 +483,16 @@ def get_mahalleler():
         "local_count": len(list_local_mahalle_names()),
         "mahalleler": list_local_mahalle_names(),
         "geojson_path": "data/melikgazi_mahalleler.geojson",
+    }
+
+
+@app.get("/api/mahalleler/reference-layer")
+def get_mahalle_reference_layer():
+    layer = build_all_mahalle_reference_layer()
+    return {
+        "layer": layer,
+        "mahalleler": list_local_mahalle_names(),
+        "feature_count": len(layer.get("geojson", {}).get("features") or []),
     }
 
 
@@ -568,6 +654,7 @@ def preview_report_pdf(body: ReportPreviewRequest):
             rows=body.rows,
             stats=body.stats,
             map_note=body.map_note,
+            map_preview=body.map_preview,
         )
     except ReportError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -614,6 +701,21 @@ def portal_field_breakdown(item_id: str, field_name: str, layer: int = 0, limit:
 def portal_layer_export(item_id: str, layer: int = 0, where: str = "1=1"):
     try:
         return export_layer_geojson(item_id, layer, where=where)
+    except GisOpsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except GISError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/api/portal/items/{item_id}/thematic-renderer")
+def portal_thematic_renderer(item_id: str, body: ThematicRendererRequest):
+    try:
+        return apply_layer_thematic_renderer(
+            item_id,
+            body.field,
+            body.layer,
+            where=body.where,
+        )
     except GisOpsError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except GISError as exc:
@@ -673,10 +775,10 @@ def post_answer(session_id: str, body: AnswerRequest):
 def post_confirm(session_id: str, body: ConfirmRequest):
     try:
         if body.action == "approve":
-            if body.publish_mode in ("arcgis", "postgis", "append"):
+            if body.publish_mode in ("arcgis", "postgis", "registered_db", "append"):
                 return confirm_schema(session_id, "approve", publish_mode=body.publish_mode)
             selected = body.revision_note or ""
-            if selected in ("arcgis", "postgis", "append"):
+            if selected in ("arcgis", "postgis", "registered_db", "append"):
                 return confirm_schema(session_id, "approve", publish_mode=selected)
             raise HTTPException(status_code=400, detail="approve için publish_mode gerekli")
 
@@ -762,6 +864,154 @@ def post_append_confirm(session_id: str, body: AppendConfirmRequest):
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
+@app.get("/api/publish/registered/config")
+def publish_registered_config():
+    return get_registered_publish_config_payload()
+
+
+@app.put("/api/publish/registered/config")
+def put_publish_registered_config(body: RegisteredConfigUpdateRequest):
+    try:
+        return update_registered_datastore(
+            body.datastore_name,
+            enable_mode=body.enable_mode,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RegisteredPublishError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/sessions/{session_id}/picker")
+def get_session_picker(session_id: str, kind: str, q: str = "", refresh: bool = False):
+    try:
+        return get_picker_options(session_id, kind, q, refresh=refresh)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except GISError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/api/sessions/{session_id}/context/datastores")
+def set_session_datastore_context(session_id: str, body: SessionDatastoreContextRequest):
+    try:
+        session = get_session(session_id)
+        numbered = remember_datastore_items_context(session, body.datastores)
+        return {
+            "success": True,
+            "count": len(numbered),
+            "datastores": numbered,
+            "dialog_context": {
+                "last_context_type": session.last_context_type,
+                "datastore_count": len(numbered),
+                "active_datastore_name": session.active_datastore_name,
+            },
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/sessions/{session_id}/context/layers")
+def set_session_layer_context(session_id: str, body: SessionLayerContextRequest):
+    try:
+        session = get_session(session_id)
+        numbered = remember_portal_items_context(session, body.items)
+        return {
+            "success": True,
+            "count": len(numbered),
+            "items": numbered,
+            "dialog_context": {
+                "last_context_type": session.last_context_type,
+                "portal_count": len(numbered),
+                "active_layer_title": session.last_layer_item_title,
+                "active_layer_id": session.last_layer_item_id,
+            },
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/sessions/{session_id}/context/apply-defaults")
+def apply_session_context_defaults_endpoint(session_id: str, body: SessionContextDefaultsRequest):
+    try:
+        session = get_session(session_id)
+        return apply_session_context_defaults(
+            session,
+            datastore_name=body.datastore_name,
+            layer_id=body.layer_id,
+            layer_title=body.layer_title,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/publish/registered/status")
+def publish_registered_status(datastore: str = ""):
+    try:
+        ref = (datastore or "").strip() or None
+        return get_registered_publish_status(datastore_ref=ref)
+    except GISError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except RegisteredPublishError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except DatabaseError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/api/publish/registered/layers")
+def publish_registered_layers(datastore: str = ""):
+    try:
+        from db_manager import list_layer_registry_by_datastore
+
+        ref = (datastore or "").strip()
+        if not ref:
+            config = get_registered_publish_config()
+            ref = config.datastore_name or ""
+        if not ref:
+            return {"datastore": "", "layers": [], "count": 0}
+        layers = list_layer_registry_by_datastore(ref)
+        return {"datastore": ref, "layers": layers, "count": len(layers)}
+    except DatabaseError as exc:
+        return {
+            "datastore": (datastore or "").strip(),
+            "layers": [],
+            "count": 0,
+            "error": str(exc),
+        }
+    except Exception as exc:
+        return {
+            "datastore": (datastore or "").strip(),
+            "layers": [],
+            "count": 0,
+            "error": str(exc),
+        }
+
+
+@app.get("/api/publish/registered/datastores")
+def publish_registered_datastores(
+    types: Optional[str] = None,
+    server_role: Optional[str] = None,
+    include_portal_items: bool = True,
+):
+    """
+    Federasyonlu ArcGIS Server üzerindeki kayıtlı datastore'ları listeler.
+
+    types örnekleri: egdb, folder, fileShare, cloudStore
+    """
+    try:
+        return list_server_datastores(
+            server_role=server_role,
+            types=types,
+            include_portal_items=include_portal_items,
+        )
+    except GISError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except RegisteredPublishError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
 @app.post("/api/sessions/{session_id}/publish")
 def post_publish(session_id: str, body: PublishRequest):
     try:
@@ -773,6 +1023,8 @@ def post_publish(session_id: str, body: PublishRequest):
     except DatabaseError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except GISError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except RegisteredPublishError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     except ImportError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -787,4 +1039,8 @@ def run(host: str = "127.0.0.1", port: int = 8765):
 
 
 if __name__ == "__main__":
-    run()
+    import os
+
+    host = os.getenv("ARCGIS_API_HOST", "127.0.0.1")
+    port = int(os.getenv("ARCGIS_API_PORT", "8765"))
+    run(host=host, port=port)

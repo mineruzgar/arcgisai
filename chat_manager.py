@@ -4,17 +4,20 @@ import json
 import re
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Optional
 
 from openai import OpenAI
 
-from config import get_arcgis_config, get_deepseek_config, get_poi_config
+from config import get_arcgis_config, get_deepseek_config, get_poi_config, get_registered_publish_config
+from commands_manager import find_saved_command, list_saved_commands, parse_saved_commands_intent
 from filter_manager import preview_min_length_filter, publish_min_length_filter
 from spatial_manager import SpatialError, execute_spatial_analysis, execute_spatial_map, list_spatial_capabilities
 from db_manager import (
     DatabaseError,
     create_table_from_schema,
+    list_layer_registry_by_datastore,
     load_geodataframe_to_table,
     test_connection,
 )
@@ -31,7 +34,32 @@ from excel_manager import (
     read_tabular_bytes,
 )
 from mahalle_manager import build_mahalle_map_preview
-from commands_manager import find_saved_command, list_saved_commands, parse_saved_commands_intent
+from dialog_context_manager import (
+    CONTEXT_HINT_DATASTORE,
+    CONTEXT_HINT_PORTAL,
+    PICKER_HINT_DATASTORE,
+    PICKER_HINT_LAYER,
+    PICKER_HINT_MENTION,
+    build_dialog_context_prompt,
+    build_mention_picker_item,
+    datastore_short_name,
+    expand_mentions_in_message,
+    filter_picker_items,
+    number_datastore_items,
+    number_portal_items,
+    parse_context_pick_intent,
+    parse_datastore_list_intent,
+    parse_datastore_published_layers_intent,
+    parse_datastore_detail_intent,
+    parse_layer_design_intent,
+    parse_active_datastore_reference,
+    is_explicit_datastore_list_pick,
+    normalize_tr,
+    parse_picker_command,
+    resolve_indexed_item,
+    extract_context_name_reference,
+    resolve_mention_token,
+)
 from session_store import (
     list_saved_sessions,
     parse_session_store_intent,
@@ -39,6 +67,7 @@ from session_store import (
     restore_session_from_disk,
     save_session_to_disk,
     session_resume_payload,
+    session_title,
 )
 from gis_manager import (
     GISError,
@@ -49,6 +78,7 @@ from gis_manager import (
     get_portal_item_detail,
     publish_feature_layer,
     publish_from_database,
+    publish_from_registered_database,
     append_geodataframe_to_layer,
     list_layer_mapping_fields,
     publish_geodataframe_layer,
@@ -86,15 +116,22 @@ from poi_manager import (
     pois_to_map_preview,
     roads_to_geodataframe,
     sanitize_service_name,
+    default_building_layer_schema,
+    default_road_layer_schema,
     suggest_poi_names,
 )
 from gis_ops_manager import (
     GisOpsError,
+    apply_layer_thematic_renderer,
     build_map_preview_from_gdf,
     export_layer_geojson,
+    export_layer_thematic_map,
     get_field_breakdown,
     get_layer_operational_summary,
     parse_gis_ops_intent,
+    parse_thematic_apply_intent,
+    parse_thematic_map_intent,
+    parse_portal_list_intent,
     run_data_quality_check,
 )
 from llm_manager import SchemaValidationError, _validate_schema
@@ -488,37 +525,93 @@ class ChatSession:
     last_excel_preview: Optional[dict[str, Any]] = None
     last_layer_item_id: Optional[str] = None
     last_layer_item_title: Optional[str] = None
+    last_portal_items: list[dict[str, Any]] = field(default_factory=list)
+    last_datastore_items: list[dict[str, Any]] = field(default_factory=list)
+    last_context_type: Optional[str] = None
+    active_datastore_name: Optional[str] = None
+    created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    updated_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
 _sessions: dict[str, ChatSession] = {}
 
 
+def _touch_session(session: ChatSession) -> None:
+    session.updated_at = datetime.now(timezone.utc).isoformat()
+
+
 def create_session() -> ChatSession:
     session = ChatSession(id=str(uuid.uuid4()))
     _sessions[session.id] = session
+    _touch_session(session)
     return session
+
+
+def list_active_sessions() -> list[dict[str, Any]]:
+    items = [
+        {
+            "session_id": session.id,
+            "title": session_title(session),
+            "phase": session.phase.value,
+            "message_count": len(session.messages),
+            "updated_at": session.updated_at,
+            "created_at": session.created_at,
+        }
+        for session in _sessions.values()
+    ]
+    items.sort(key=lambda item: item.get("updated_at") or "", reverse=True)
+    return items
 
 
 def get_session(session_id: str) -> ChatSession:
     session = _sessions.get(session_id)
-    if not session:
-        raise ValueError(f"Oturum bulunamadı: {session_id}")
-    return session
+    if session:
+        return session
+    from session_store import restore_session_from_disk
+
+    try:
+        return restore_session_from_disk(session_id)
+    except ValueError as exc:
+        raise ValueError(f"Oturum bulunamadı: {session_id}") from exc
 
 
-def _get_chat_system_prompt() -> str:
+def _autosave_session(session: ChatSession) -> None:
+    """Sohbeti arka planda diske yazar; sidebar'dan tekrar açılabilmesi için."""
+    if not session.messages:
+        return
+    try:
+        save_session_to_disk(session.id)
+    except (ValueError, OSError):
+        pass
+
+
+def _get_chat_system_prompt(session: Optional[ChatSession] = None) -> str:
     username = get_arcgis_config().username
-    return CHAT_SYSTEM_PROMPT.replace("{PORTAL_USERNAME}", username)
+    prompt = CHAT_SYSTEM_PROMPT.replace("{PORTAL_USERNAME}", username)
+    if session is None:
+        return prompt
+
+    context_block = build_dialog_context_prompt(
+        portal_items=session.last_portal_items,
+        datastore_items=session.last_datastore_items,
+        active_layer_title=session.last_layer_item_title,
+        active_layer_id=session.last_layer_item_id,
+        active_datastore_name=session.active_datastore_name,
+        last_context_type=session.last_context_type,
+    )
+    if context_block:
+        prompt = f"{prompt}\n\n{context_block}"
+    return prompt
 
 
-def _call_llm(messages: list[dict[str, str]]) -> dict[str, Any]:
+def _call_llm(messages: list[dict[str, str]], session: Optional[ChatSession] = None) -> dict[str, Any]:
     config = get_deepseek_config()
     client = OpenAI(api_key=config.api_key, base_url=config.base_url)
 
     response = client.chat.completions.create(
         model="deepseek-chat",
         response_format={"type": "json_object"},
-        messages=[{"role": "system", "content": _get_chat_system_prompt()}, *messages],
+        messages=[{"role": "system", "content": _get_chat_system_prompt(session)}, *messages],
         temperature=0.3,
     )
 
@@ -533,7 +626,10 @@ def _session_to_api_messages(session: ChatSession) -> list[dict[str, str]]:
     return [{"role": m.role, "content": m.content} for m in session.messages]
 
 
-def _execute_portal_search(llm_response: dict[str, Any]) -> dict[str, Any]:
+def _execute_portal_search(
+    llm_response: dict[str, Any],
+    session: Optional[ChatSession] = None,
+) -> dict[str, Any]:
     """LLM portal_search yanıtını gerçek portal aramasına dönüştürür."""
     params = llm_response.get("search_params") or {}
     query = params.get("query") or "*"
@@ -560,6 +656,8 @@ def _execute_portal_search(llm_response: dict[str, Any]) -> dict[str, Any]:
 
     if not items:
         type_hint = f" ({item_type})" if item_type else ""
+        if session is not None:
+            remember_portal_items_context(session, [])
         return {
             "type": "search_results",
             "message": f"'{resolved_query}'{type_hint} için sonuç bulunamadı.",
@@ -571,16 +669,24 @@ def _execute_portal_search(llm_response: dict[str, Any]) -> dict[str, Any]:
             },
         }
 
-    return {
+    numbered = remember_portal_items_context(session, items) if session is not None else number_portal_items(items)
+    response = {
         "type": "search_results",
-        "message": llm_response.get("message") or f"{len(items)} içerik bulundu.",
-        "items": items,
+        "message": llm_response.get("message") or f"{len(numbered)} içerik bulundu.",
+        "items": numbered,
         "search_params": {
             "query": resolved_query,
             "item_type": item_type,
             "mine": owner_only,
         },
+        "context_hint": CONTEXT_HINT_PORTAL,
     }
+    if session is not None:
+        response["dialog_context"] = {
+            "last_context_type": session.last_context_type,
+            "portal_count": len(numbered),
+        }
+    return response
 
 
 def _show_item_detail(session: ChatSession, item_id: str) -> dict[str, Any]:
@@ -738,13 +844,938 @@ def _run_layer_query(
     }
 
 
+def _run_thematic_map(
+    item_id: str,
+    params: dict[str, Any],
+    session: ChatSession,
+) -> dict[str, Any]:
+    field = (params.get("field") or "").strip()
+    if not field:
+        return {
+            "type": "message",
+            "message": "Hangi alana göre tematik yapılacağını belirtin (ör. bina_tipi kolonuna göre).",
+        }
+
+    try:
+        exported = export_layer_thematic_map(
+            item_id,
+            field,
+            layer_index=int(params.get("layer_index", 0)),
+            where=str(params.get("where") or "1=1"),
+        )
+    except GisOpsError as exc:
+        return {"type": "message", "message": str(exc)}
+
+    title = exported.get("item_title") or ""
+    _remember_layer_context(session, item_id, title)
+    truncated_note = " (örneklem gösteriliyor)" if exported.get("truncated") else ""
+    mode_label = "gradyan" if exported.get("mode") == "gradient" else "kategorik"
+    where_note = f", filtre: {exported['where']}" if exported.get("where") else ""
+    return {
+        "type": "layer_export_results",
+        "message": (
+            f"{title}: «{exported['field']}» alanına göre {mode_label} tematik harita "
+            f"({exported['unique_count']} değer{truncated_note}{where_note})."
+        ),
+        "export": exported,
+        "map_preview": exported.get("map_preview"),
+        "dialog_context": session_dialog_context_payload(session),
+    }
+
+
+def _run_thematic_apply(
+    item_id: str,
+    params: dict[str, Any],
+    session: ChatSession,
+) -> dict[str, Any]:
+    field = (params.get("field") or "").strip()
+    if not field:
+        return {
+            "type": "message",
+            "message": "Hangi alana göre tematik uygulanacağını belirtin (ör. bina_tipi kolonuna göre).",
+        }
+
+    try:
+        applied = apply_layer_thematic_renderer(
+            item_id,
+            field,
+            layer_index=int(params.get("layer_index", 0)),
+            where=str(params.get("where") or "1=1"),
+        )
+    except GisOpsError as exc:
+        return {"type": "message", "message": str(exc)}
+
+    title = applied.get("item_title") or ""
+    _remember_layer_context(session, item_id, title)
+    mode_label = "gradyan" if applied.get("mode") == "gradient" else "kategorik"
+    where_note = f", filtre: {applied['where']}" if applied.get("where") else ""
+    return {
+        "type": "thematic_renderer_applied",
+        "message": (
+            f"{title}: «{applied['field']}» alanına göre {mode_label} renderer portal katmanına yazıldı"
+            f" ({applied['unique_count']} değer{where_note})."
+        ),
+        "renderer_result": applied,
+        "dialog_context": session_dialog_context_payload(session),
+    }
+
+
+def _try_direct_thematic_apply(session: ChatSession, user_text: str) -> Optional[dict[str, Any]]:
+    intent = parse_thematic_apply_intent(user_text)
+    if not intent:
+        return None
+
+    title_hint = _extract_layer_title_hint(user_text)
+    item = _resolve_layer_from_reference(session, name_query=title_hint)
+    if item and item.get("id"):
+        return _run_thematic_apply(
+            str(item["id"]),
+            {
+                "field": intent.get("field"),
+                "where": intent.get("where"),
+                "layer_index": 0,
+            },
+            session,
+        )
+
+    item_id, early = _resolve_item_for_action(
+        session=session,
+        item_id=session.last_layer_item_id,
+        item_title=title_hint or session.last_layer_item_title,
+        owner_only=True,
+        item_type="Feature Layer",
+        question_id="gis_ops_item_pick",
+        action_message="Tematik renderer hangi katman için uygulansın?",
+    )
+    if early:
+        session.pending_gis_ops = {"intent": intent, "params": {}}
+        return early
+
+    assert item_id
+    return _run_thematic_apply(
+        item_id,
+        {
+            "field": intent.get("field"),
+            "where": intent.get("where"),
+            "layer_index": 0,
+        },
+        session,
+    )
+
+
+def _try_direct_thematic_map(session: ChatSession, user_text: str) -> Optional[dict[str, Any]]:
+    intent = parse_thematic_map_intent(user_text)
+    if not intent:
+        return None
+
+    title_hint = _extract_layer_title_hint(user_text)
+    item = _resolve_layer_from_reference(session, name_query=title_hint)
+    if item and item.get("id"):
+        return _run_thematic_map(
+            str(item["id"]),
+            {
+                "field": intent.get("field"),
+                "where": intent.get("where"),
+                "layer_index": 0,
+            },
+            session,
+        )
+
+    item_id, early = _resolve_item_for_action(
+        session=session,
+        item_id=session.last_layer_item_id,
+        item_title=title_hint or session.last_layer_item_title,
+        owner_only=True,
+        item_type="Feature Layer",
+        question_id="gis_ops_item_pick",
+        action_message="Tematik harita hangi katman için açılsın?",
+    )
+    if early:
+        session.pending_gis_ops = {"intent": intent, "params": {}}
+        return early
+
+    assert item_id
+    return _run_thematic_map(
+        item_id,
+        {
+            "field": intent.get("field"),
+            "where": intent.get("where"),
+            "layer_index": 0,
+        },
+        session,
+    )
+
+
 def _remember_layer_context(session: ChatSession, item_id: str, item_title: str) -> None:
     session.last_layer_item_id = item_id
     session.last_layer_item_title = item_title
 
 
+def remember_portal_items_context(session: ChatSession, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    numbered = number_portal_items(items)
+    session.last_portal_items = numbered
+    session.last_context_type = "portal_layers"
+    return numbered
+
+
+def remember_datastore_items_context(
+    session: ChatSession,
+    items: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    numbered = number_datastore_items(items)
+    session.last_datastore_items = numbered
+    session.last_context_type = "datastores"
+    if numbered and not session.active_datastore_name:
+        session.active_datastore_name = numbered[0].get("name")
+    return numbered
+
+
+def apply_session_context_defaults(
+    session: ChatSession,
+    *,
+    datastore_name: Optional[str] = None,
+    layer_id: Optional[str] = None,
+    layer_title: Optional[str] = None,
+) -> dict[str, Any]:
+    """Oturuma kayıtlı varsayılan datastore/katman bağlamını uygular."""
+    applied: dict[str, Any] = {}
+
+    if datastore_name:
+        item = next(
+            (entry for entry in session.last_datastore_items if entry.get("name") == datastore_name),
+            {"name": datastore_name, "display_name": datastore_name},
+        )
+        config = _apply_datastore_selection(session, item)
+        applied["datastore_name"] = session.active_datastore_name
+        applied["config"] = config
+
+    if layer_id:
+        _remember_layer_context(session, layer_id, layer_title or "")
+        applied["layer_id"] = layer_id
+        if layer_title:
+            applied["layer_title"] = layer_title
+
+    return {
+        "success": True,
+        "applied": applied,
+        "dialog_context": session_dialog_context_payload(session),
+    }
+
+
+def _portal_item_from_context(session: ChatSession, intent: dict[str, Any]) -> Optional[dict[str, Any]]:
+    return _resolve_layer_from_reference(
+        session,
+        index=intent.get("index"),
+        name_query=intent.get("name_query") or extract_context_name_reference(intent.get("raw") or ""),
+    )
+
+
+def _resolve_layer_from_reference(
+    session: ChatSession,
+    *,
+    index: Optional[int] = None,
+    name_query: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """Liste, @ referansı veya portal aramasıyla katman çözer."""
+    query = (name_query or "").strip() or None
+
+    if session.last_portal_items:
+        item = resolve_indexed_item(
+            session.last_portal_items,
+            index=index,
+            name_query=query,
+        )
+        if item:
+            return item
+
+    if query:
+        resolved = resolve_mention_token(
+            query,
+            active_datastore=_active_datastore_item(session) if session.active_datastore_name else None,
+            active_layer=_active_layer_item(session),
+            datastore_items=session.last_datastore_items or [],
+            layer_items=session.last_portal_items or [],
+        )
+        if resolved and resolved[0] == "layer":
+            layer = resolved[1]
+            if layer.get("id"):
+                return layer
+            query = str(layer.get("title") or layer.get("name") or query)
+
+        try:
+            exact, partial = find_portal_item_by_title(
+                title=query,
+                item_type="Feature Layer",
+                owner_only=True,
+            )
+        except GISError:
+            exact, partial = [], []
+
+        candidates = exact or partial
+        if len(candidates) == 1:
+            return candidates[0]
+        if exact:
+            return exact[0]
+
+    if index is not None and session.last_portal_items:
+        return resolve_indexed_item(session.last_portal_items, index=index)
+
+    if not query and not index and session.last_layer_item_id:
+        return _active_layer_item(session)
+
+    return None
+
+
+def _datastore_item_from_context(session: ChatSession, intent: dict[str, Any]) -> Optional[dict[str, Any]]:
+    item = resolve_indexed_item(
+        session.last_datastore_items,
+        index=intent.get("index"),
+        name_query=intent.get("name_query"),
+    )
+    if item:
+        return item
+    if is_explicit_datastore_list_pick(intent):
+        return None
+    return _active_datastore_item(session) if session.active_datastore_name else None
+
+
+def _active_layer_item(session: ChatSession) -> Optional[dict[str, Any]]:
+    if not session.last_layer_item_id and not session.last_layer_item_title:
+        return None
+    for item in session.last_portal_items or []:
+        if session.last_layer_item_id and str(item.get("id")) == str(session.last_layer_item_id):
+            return item
+    if session.last_layer_item_title:
+        for item in session.last_portal_items or []:
+            if normalize_tr(str(item.get("title") or "")) == normalize_tr(session.last_layer_item_title):
+                return item
+    return {
+        "id": session.last_layer_item_id,
+        "title": session.last_layer_item_title,
+    }
+
+
+def session_dialog_context_payload(session: ChatSession) -> dict[str, Any]:
+    datastore_item = _active_datastore_item(session) if session.active_datastore_name else None
+    layer_item = _active_layer_item(session)
+    return {
+        "last_context_type": session.last_context_type,
+        "portal_count": len(session.last_portal_items),
+        "datastore_count": len(session.last_datastore_items),
+        "active_datastore_name": session.active_datastore_name,
+        "active_datastore_display_name": (
+            (datastore_item or {}).get("display_name")
+            or datastore_short_name(str(session.active_datastore_name or ""))
+            or session.active_datastore_name
+        ),
+        "active_layer_title": session.last_layer_item_title,
+        "active_layer_id": session.last_layer_item_id,
+        "active_layer": layer_item,
+        "active_datastore": datastore_item,
+    }
+
+
+def _mention_picker_items(session: ChatSession, query: str) -> list[dict[str, Any]]:
+    cleaned = query.strip()
+    combined: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def _append(kind: str, item: dict[str, Any], *, active: bool = False) -> None:
+        if not item:
+            return
+        key = f"{kind}:{item.get('id') or item.get('name') or item.get('title')}"
+        if key in seen:
+            return
+        mention_item = build_mention_picker_item(kind, item, active=active)
+        if cleaned:
+            filtered = filter_picker_items(
+                [mention_item],
+                cleaned,
+                search_keys=("label", "mention_token", "title", "name", "display_name", "id"),
+            )
+            if not filtered:
+                return
+        seen.add(key)
+        combined.append(mention_item)
+
+    active_ds = _active_datastore_item(session) if session.active_datastore_name else None
+    active_layer = _active_layer_item(session)
+    if active_ds:
+        _append("datastore", active_ds, active=True)
+    if active_layer:
+        _append("layer", active_layer, active=True)
+
+    if not session.last_portal_items:
+        _ensure_layer_picker_items(session)
+    layer_items = filter_picker_items(
+        session.last_portal_items or [],
+        cleaned,
+        search_keys=("title", "id", "type", "label"),
+        limit=12,
+    )
+    for item in layer_items:
+        _append("layer", item)
+
+    if not session.last_datastore_items:
+        _run_datastore_list(session)
+    datastore_items = filter_picker_items(
+        _ensure_datastore_picker_items(session),
+        cleaned,
+        search_keys=("name", "display_name", "label", "path"),
+        limit=12,
+    )
+    for item in datastore_items:
+        _append("datastore", item)
+
+    return combined[:25]
+
+
+def _active_datastore_item(session: ChatSession) -> Optional[dict[str, Any]]:
+    if not session.active_datastore_name:
+        return None
+    for item in session.last_datastore_items:
+        if item.get("name") == session.active_datastore_name:
+            return item
+    return {
+        "name": session.active_datastore_name,
+        "display_name": session.active_datastore_name,
+    }
+
+
+def _apply_datastore_selection(session: ChatSession, item: dict[str, Any]) -> dict[str, Any]:
+    from registered_publish_manager import update_registered_datastore
+
+    config = update_registered_datastore(str(item["name"]))
+    session.active_datastore_name = config.get("datastore_name")
+    return config
+
+
+def _datastore_selection_message(item: dict[str, Any]) -> str:
+    display_name = item.get("display_name") or item.get("name") or "Datastore"
+    return f"Datastore seçildi: {display_name}"
+
+
+def _datastore_selection_reply(
+    session: ChatSession,
+    item: dict[str, Any],
+    *,
+    config: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    return {
+        "type": "datastore_selected",
+        "message": _datastore_selection_message(item),
+        "datastore": item,
+        "config": config,
+        "context_hint": CONTEXT_HINT_DATASTORE,
+        "dialog_context": session_dialog_context_payload(session),
+    }
+
+
+def _run_datastore_list(session: ChatSession) -> dict[str, Any]:
+    from registered_publish_manager import list_server_datastores
+
+    try:
+        result = list_server_datastores(types="egdb")
+    except GISError as exc:
+        return {"type": "message", "message": str(exc)}
+
+    portal_titles = {
+        str(item.get("title", "")).replace(" Data Store", "").strip().lower(): item
+        for item in result.get("portal_datastore_items", [])
+    }
+
+    items: list[dict[str, Any]] = []
+    for datastore in result.get("datastores", []):
+        name = datastore.get("name") or ""
+        display_name = name
+        for title_key, portal_item in portal_titles.items():
+            if title_key and title_key in name.lower():
+                display_name = portal_item.get("title", name).replace(" Data Store", "").strip()
+                break
+        items.append(
+            {
+                **datastore,
+                "display_name": display_name,
+                "label": f"{display_name} ({datastore.get('connection_type') or datastore.get('type')})",
+            }
+        )
+
+    numbered = remember_datastore_items_context(session, items)
+    configured = next((item for item in numbered if item.get("configured")), None)
+    if configured:
+        session.active_datastore_name = configured.get("name")
+
+    return {
+        "type": "datastore_list",
+        "message": f"{len(numbered)} kayıtlı datastore bulundu.",
+        "datastores": numbered,
+        "context_hint": CONTEXT_HINT_DATASTORE,
+        "configured_datastore": configured,
+        "dialog_context": {
+            "last_context_type": session.last_context_type,
+            "datastore_count": len(numbered),
+            "active_datastore_name": session.active_datastore_name,
+        },
+    }
+
+
+def _resolve_active_datastore_ref(session: ChatSession, user_text: str) -> tuple[Optional[str], Optional[dict[str, Any]]]:
+    pick = parse_context_pick_intent(user_text)
+    if pick and session.last_datastore_items:
+        item = _datastore_item_from_context(session, pick)
+        if item:
+            ref = str(item.get("name") or item.get("path") or "")
+            session.active_datastore_name = item.get("name")
+            return ref, item
+
+    if session.active_datastore_name:
+        for item in session.last_datastore_items:
+            if item.get("name") == session.active_datastore_name:
+                return session.active_datastore_name, item
+        return session.active_datastore_name, None
+
+    if len(session.last_datastore_items) == 1:
+        item = session.last_datastore_items[0]
+        session.active_datastore_name = item.get("name")
+        return str(item.get("name") or item.get("path") or ""), item
+
+    return None, None
+
+
+def _run_datastore_published_layers(session: ChatSession, user_text: str) -> dict[str, Any]:
+    datastore_ref, datastore_item = _resolve_active_datastore_ref(session, user_text)
+    if not datastore_ref:
+        return {
+            "type": "message",
+            "message": (
+                "Hangi datastore için yayınlanan katmanları görmek istediğinizi belirtin "
+                "(ör. «vanegitim ile hangi katmanlar yayınlandı?» veya önce datastore seçin)."
+            ),
+        }
+
+    layers = list_layer_registry_by_datastore(datastore_ref)
+    display_name = (
+        (datastore_item or {}).get("display_name")
+        or (datastore_item or {}).get("name")
+        or datastore_ref
+    )
+
+    if not layers:
+        return {
+            "type": "datastore_published_layers",
+            "message": f"«{display_name}» datastore'u ile kayıtlı yayınlı katman bulunamadı.",
+            "datastore": datastore_item or {"name": datastore_ref},
+            "layers": [],
+            "context_hint": (
+                "Bu uygulama üzerinden «Kayıtlı DB» moduyla yayınlanan katmanlar burada listelenir."
+            ),
+        }
+
+    numbered_layers = [
+        {
+            **layer,
+            "index": position,
+            "label": (
+                f"{position}. {layer.get('service_name')} "
+                f"({layer.get('publish_status')}, {layer.get('feature_count', 0)} kayıt)"
+            ),
+        }
+        for position, layer in enumerate(layers, start=1)
+    ]
+    return {
+        "type": "datastore_published_layers",
+        "message": f"«{display_name}» ile yayınlanan {len(numbered_layers)} katman:",
+        "datastore": datastore_item or {"name": datastore_ref},
+        "layers": numbered_layers,
+        "context_hint": CONTEXT_HINT_PORTAL,
+        "dialog_context": {
+            "last_context_type": session.last_context_type,
+            "active_datastore_name": session.active_datastore_name,
+            "published_layer_count": len(numbered_layers),
+        },
+    }
+
+
+def _run_datastore_detail(session: ChatSession, user_text: str) -> dict[str, Any]:
+    from config import get_registered_publish_config
+    from gis_manager import connect_gis
+    from registered_publish_manager import (
+        RegisteredPublishError,
+        build_datastore_detail_rows,
+        fetch_datastore_record,
+        parse_arcgis_connection_properties,
+    )
+
+    ref, item = _resolve_active_datastore_ref(session, user_text)
+    if not ref and session.active_datastore_name:
+        ref = session.active_datastore_name
+        item = _active_datastore_item(session)
+
+    if not ref:
+        return {
+            "type": "message",
+            "message": "Önce bir datastore seçin (ör. d:vanegitim).",
+        }
+
+    publish_config = get_registered_publish_config()
+    try:
+        fresh = fetch_datastore_record(connect_gis(), ref)
+        if fresh:
+            item = fresh
+    except (GISError, RegisteredPublishError) as exc:
+        if not item:
+            return {"type": "message", "message": str(exc)}
+
+    if not item:
+        if not session.last_datastore_items:
+            _run_datastore_list(session)
+        item = _active_datastore_item(session) or {"name": ref, "display_name": ref}
+
+    if not item.get("connection_properties"):
+        item = {
+            **item,
+            "connection_properties": parse_arcgis_connection_properties(
+                str(item.get("connection_summary") or "")
+            ),
+        }
+
+    display_name = item.get("display_name") or item.get("name") or ref
+    detail_rows = build_datastore_detail_rows(item, schema_name=publish_config.schema_name)
+
+    return {
+        "type": "datastore_detail",
+        "message": f"{display_name} — PostgreSQL bağlantısı",
+        "datastore": item,
+        "detail_rows": detail_rows,
+        "context_hint": CONTEXT_HINT_DATASTORE,
+        "dialog_context": {
+            "last_context_type": session.last_context_type,
+            "active_datastore_name": session.active_datastore_name,
+        },
+    }
+
+
+def _ensure_layer_picker_items(session: ChatSession) -> list[dict[str, Any]]:
+    if session.last_portal_items:
+        return session.last_portal_items
+
+    _execute_portal_search(
+        {
+            "type": "portal_search",
+            "message": "Portal katmanları listeleniyor.",
+            "search_params": {
+                "query": "*",
+                "item_type": "Feature Layer",
+                "mine": True,
+            },
+        },
+        session=session,
+    )
+    return session.last_portal_items
+
+
+def _ensure_datastore_picker_items(session: ChatSession) -> list[dict[str, Any]]:
+    if session.last_datastore_items:
+        return session.last_datastore_items
+    _run_datastore_list(session)
+    return session.last_datastore_items
+
+
+def get_picker_options(
+    session_id: str,
+    kind: str,
+    query: str = "",
+    *,
+    refresh: bool = False,
+) -> dict[str, Any]:
+    """l:/d: seçici için filtrelenmiş liste döner."""
+    session = get_session(session_id)
+    cleaned = query.strip()
+    kind_norm = kind.lower()
+
+    if kind_norm in {"d", "datastore", "datastores"}:
+        if refresh or not session.last_datastore_items:
+            _run_datastore_list(session)
+        items = _ensure_datastore_picker_items(session)
+        filtered = filter_picker_items(
+            items,
+            cleaned,
+            search_keys=("name", "display_name", "label", "path"),
+        )
+        return {
+            "kind": "datastore",
+            "prefix": "d:",
+            "query": cleaned,
+            "items": filtered,
+            "total": len(items),
+            "hint": PICKER_HINT_DATASTORE,
+            "dialog_context": session_dialog_context_payload(session),
+        }
+
+    if kind_norm in {"l", "layer", "layers"}:
+        if refresh or not session.last_portal_items:
+            _ensure_layer_picker_items(session)
+        items = session.last_portal_items
+        filtered = filter_picker_items(
+            items,
+            cleaned,
+            search_keys=("title", "id", "type", "label"),
+        )
+        return {
+            "kind": "layer",
+            "prefix": "l:",
+            "query": cleaned,
+            "items": filtered,
+            "total": len(items),
+            "hint": PICKER_HINT_LAYER,
+            "dialog_context": session_dialog_context_payload(session),
+        }
+
+    if kind_norm in {"@", "mention", "mentions", "context"}:
+        items = _mention_picker_items(session, cleaned)
+        return {
+            "kind": "mention",
+            "prefix": "@",
+            "query": cleaned,
+            "items": items,
+            "total": len(items),
+            "hint": PICKER_HINT_MENTION,
+            "dialog_context": session_dialog_context_payload(session),
+        }
+
+    raise ValueError("Geçersiz picker türü. 'l', 'd' veya '@' kullanın.")
+
+
+def _try_picker_command(session: ChatSession, user_text: str) -> Optional[dict[str, Any]]:
+    command = parse_picker_command(user_text)
+    if not command:
+        return None
+
+    if command["kind"] == "datastore":
+        if not command["query"]:
+            result = _run_datastore_list(session)
+            result["picker"] = {
+                "kind": "datastore",
+                "prefix": "d:",
+                "hint": PICKER_HINT_DATASTORE,
+            }
+            return result
+
+        if not session.last_datastore_items:
+            _run_datastore_list(session)
+        item = resolve_indexed_item(
+            session.last_datastore_items,
+            index=int(command["query"]) if command["query"].isdigit() else None,
+            name_query=command["query"],
+        )
+        if not item:
+            return {
+                "type": "message",
+                "message": f"Datastore bulunamadı: {command['query']}. Önce d: ile listeyi açın.",
+            }
+
+        try:
+            config = _apply_datastore_selection(session, item)
+        except (GISError, ValueError) as exc:
+            return {"type": "message", "message": str(exc)}
+
+        return {
+            "type": "datastore_selected",
+            "message": _datastore_selection_message(item),
+            "datastore": item,
+            "config": config,
+            "picker": {"kind": "datastore", "prefix": "d:", "selection": command["query"]},
+            "context_hint": CONTEXT_HINT_DATASTORE,
+            "dialog_context": session_dialog_context_payload(session),
+        }
+
+    if not command["query"]:
+        result = _ensure_layer_picker_items(session)
+        if not result:
+            return {
+                "type": "search_results",
+                "message": "Portal katmanı bulunamadı.",
+                "items": [],
+                "context_hint": PICKER_HINT_LAYER,
+                "picker": {"kind": "layer", "prefix": "l:"},
+            }
+        return {
+            "type": "search_results",
+            "message": f"{len(session.last_portal_items)} katman listelendi.",
+            "items": session.last_portal_items,
+            "context_hint": PICKER_HINT_LAYER,
+            "picker": {"kind": "layer", "prefix": "l:", "hint": PICKER_HINT_LAYER},
+            "dialog_context": {
+                "last_context_type": session.last_context_type,
+                "portal_count": len(session.last_portal_items),
+            },
+        }
+
+    if not session.last_portal_items:
+        _ensure_layer_picker_items(session)
+    item = resolve_indexed_item(
+        session.last_portal_items,
+        index=int(command["query"]) if command["query"].isdigit() else None,
+        name_query=command["query"],
+    )
+    if not item:
+        return {
+            "type": "message",
+            "message": f"Katman bulunamadı: {command['query']}. Önce l: ile listeyi açın.",
+        }
+
+    item_id = str(item.get("id") or "")
+    item_title = str(item.get("title") or "")
+    _remember_layer_context(session, item_id, item_title)
+    return {
+        "type": "layer_selected",
+        "message": f"Aktif katman: {item_title}",
+        "layer": item,
+        "picker": {"kind": "layer", "prefix": "l:", "selection": command["query"]},
+        "context_hint": CONTEXT_HINT_PORTAL,
+        "dialog_context": session_dialog_context_payload(session),
+    }
+
+
+def _try_dialog_context_continuation(session: ChatSession, user_text: str) -> Optional[dict[str, Any]]:
+    picker_reply = _try_picker_command(session, user_text)
+    if picker_reply:
+        return picker_reply
+
+    if parse_datastore_published_layers_intent(user_text):
+        return _run_datastore_published_layers(session, user_text)
+
+    if parse_datastore_detail_intent(user_text):
+        return _run_datastore_detail(session, user_text)
+
+    if parse_datastore_list_intent(user_text):
+        return _run_datastore_list(session)
+
+    thematic_apply_reply = _try_direct_thematic_apply(session, user_text)
+    if thematic_apply_reply:
+        return thematic_apply_reply
+
+    thematic_reply = _try_direct_thematic_map(session, user_text)
+    if thematic_reply:
+        return thematic_reply
+
+    pick = parse_context_pick_intent(user_text)
+    if not pick:
+        return None
+
+    context_type = pick.get("context")
+    if context_type in (None, "auto"):
+        context_type = session.last_context_type or "portal_layers"
+    if context_type == "datastores":
+        context_type = "datastore"
+
+    action = pick.get("action", "select")
+
+    if context_type == "datastore":
+        if not session.last_datastore_items and not session.active_datastore_name:
+            return {
+                "type": "message",
+                "message": "Önce datastore listesi getirin (ör. «datastore'ları getir»).",
+            }
+
+        if parse_active_datastore_reference(user_text) and session.active_datastore_name:
+            return None
+
+        if not is_explicit_datastore_list_pick(pick):
+            if session.active_datastore_name and (
+                parse_layer_design_intent(user_text) or "datastore" in normalize_tr(user_text)
+            ):
+                return None
+
+        item = _datastore_item_from_context(session, pick)
+        if not item:
+            if session.active_datastore_name:
+                return None
+            return {
+                "type": "message",
+                "message": "Listedeki datastore'lardan biriyle eşleşmedi. Sıra numarası veya ad yazın.",
+            }
+
+        try:
+            config = _apply_datastore_selection(session, item)
+        except (GISError, ValueError) as exc:
+            return {"type": "message", "message": str(exc)}
+
+        return _datastore_selection_reply(session, item, config=config)
+
+    name_ref = pick.get("name_query") or extract_context_name_reference(pick.get("raw") or "")
+    if not session.last_portal_items and not name_ref and pick.get("index") is None:
+        if session.last_layer_item_id and pick.get("action") in {"query", "map", "detail"}:
+            pass
+        else:
+            return {
+                "type": "message",
+                "message": "Önce portal katmanları listelenmeli (ör. «portaldaki katmanları getir»).",
+            }
+
+    item = _portal_item_from_context(session, pick)
+    if not item:
+        if name_ref:
+            return {
+                "type": "message",
+                "message": (
+                    f"«{name_ref}» adlı katman bulunamadı. "
+                    "l: ile listeyi açın veya @ ile doğru katmanı seçin."
+                ),
+            }
+        return {
+            "type": "message",
+            "message": "Listedeki katmanlardan biriyle eşleşmedi. Sıra numarası veya katman adı yazın.",
+        }
+
+    item_id = str(item.get("id") or "")
+    item_title = str(item.get("title") or item.get("name") or name_ref or "")
+
+    if action == "detail":
+        if not item_id:
+            return {"type": "message", "message": f"Katman detayı için kimlik bulunamadı: {item_title}"}
+        return _show_item_detail(session, item_id)
+
+    if action == "map":
+        if not item_id:
+            return {"type": "message", "message": f"Harita için katman kimliği bulunamadı: {item_title}"}
+        result = _run_layer_export(item_id, {"layer_index": 0})
+        if result.get("type") == "layer_export_results":
+            _remember_layer_context(session, item_id, item_title)
+            result["dialog_context"] = session_dialog_context_payload(session)
+        return result
+
+    if action == "query":
+        if not item_id:
+            return {"type": "message", "message": f"Veri sorgusu için katman kimliği bulunamadı: {item_title}"}
+        _remember_layer_context(session, item_id, item_title)
+        result = _run_layer_query(item_id, {"where": "1=1", "limit": 25})
+        if isinstance(result, dict):
+            result["dialog_context"] = session_dialog_context_payload(session)
+        return result
+
+    _remember_layer_context(session, item_id, item_title)
+    return {
+        "type": "layer_selected",
+        "message": f"Aktif katman: {item_title}",
+        "layer": item,
+        "context_hint": CONTEXT_HINT_PORTAL,
+        "dialog_context": {
+            "last_context_type": session.last_context_type,
+            "active_layer_title": session.last_layer_item_title,
+            "active_layer_id": session.last_layer_item_id,
+        },
+    }
+
+
 def _extract_layer_title_hint(text: str) -> Optional[str]:
     """Mesajdan katman adı ipucu çıkarır."""
+    from dialog_context_manager import extract_context_name_reference
+
+    named = extract_context_name_reference(text)
+    if named:
+        return named
+
     cleaned = text.strip()
     noise = (
         "veri kalitesi",
@@ -1103,6 +2134,21 @@ def _execute_portal_layer_rename(session: ChatSession, llm_response: dict[str, A
     )
 
 
+def _try_direct_portal_list(session: ChatSession, user_text: str) -> Optional[dict[str, Any]]:
+    """Portal katman listesi isteklerini LLM olmadan işler."""
+    intent = parse_portal_list_intent(user_text)
+    if not intent:
+        return None
+    return _execute_portal_search(
+        {
+            "type": "portal_search",
+            "message": "Portal katmanları listeleniyor.",
+            "search_params": intent,
+        },
+        session=session,
+    )
+
+
 def _try_direct_layer_map(session: ChatSession, user_text: str) -> Optional[dict[str, Any]]:
     """Son katman veya adı geçen katmanı haritada gösterir."""
     norm = (
@@ -1191,6 +2237,28 @@ def _try_direct_gis_ops(session: ChatSession, user_text: str) -> Optional[dict[s
         return _run_layer_summary(item_id, params)
     if op == "field_breakdown":
         return _run_field_breakdown(item_id, params)
+    if op == "thematic_map":
+        return _run_thematic_map(
+            item_id,
+            {
+                "field": intent.get("field"),
+                "where": intent.get("where"),
+                "layer_index": 0,
+                **params,
+            },
+            session,
+        )
+    if op == "thematic_apply":
+        return _run_thematic_apply(
+            item_id,
+            {
+                "field": intent.get("field"),
+                "where": intent.get("where"),
+                "layer_index": 0,
+                **params,
+            },
+            session,
+        )
     if op == "export":
         return _run_layer_export(item_id, params)
     if op == "geometry_field":
@@ -1518,6 +2586,7 @@ def _run_mahalle_poi_search(params: dict[str, Any]) -> dict[str, Any]:
         extra_layers=extra_layers,
         analysis_label=f"{place_label} içinde · {cat_label}",
     )
+    map_data["mahalle_hint"] = mahalle
 
     return {
         "type": "poi_search_results",
@@ -2229,7 +3298,18 @@ def _run_osm_layer_create(osm_params: dict[str, Any]) -> dict[str, Any]:
             ]
             preview_key = "roads_preview"
 
-        publish_result = publish_geodataframe_layer(gdf, title=layer_title)
+        service_name = sanitize_service_name(layer_title)
+        if dataset == "buildings":
+            layer_schema = default_building_layer_schema(service_name)
+        else:
+            layer_schema = default_road_layer_schema(service_name)
+
+        publish_config = get_registered_publish_config()
+        if publish_config.enabled:
+            publish_result = publish_from_registered_database(layer_schema, gdf)
+            publish_result.setdefault("item_title", service_name)
+        else:
+            publish_result = publish_geodataframe_layer(gdf, title=layer_title)
     except POIError as exc:
         return {"type": "message", "message": str(exc)}
     except GISError as exc:
@@ -2237,16 +3317,21 @@ def _run_osm_layer_create(osm_params: dict[str, Any]) -> dict[str, Any]:
 
     map_preview = build_map_preview_from_gdf(
         gdf,
-        title=f"{publish_result['item_title']} — {place}",
+        title=f"{publish_result.get('item_title', layer_title)} — {place}",
         layer_name=feature_label,
         analysis_label=f"OSM {feature_label} · {place}",
     )
+
+    live_note = ""
+    if publish_result.get("live_sync"):
+        live_note = " DB'ye yazıldı; web katmanında anında görünür."
 
     return {
         "type": "osm_layer_results",
         "message": (
             f"{place} bölgesinden {len(features)} {feature_label} çekildi ve "
-            f"'{publish_result['item_title']}' katmanı olarak yayınlandı."
+            f"'{publish_result.get('item_title', layer_title)}' katmanı olarak yayınlandı."
+            f"{live_note}"
         ),
         "map_preview": map_preview,
         "osm_layer": {
@@ -2656,10 +3741,19 @@ def _handle_pending_append(session: ChatSession, user_text: str) -> dict[str, An
 def send_message(session_id: str, user_text: str) -> dict[str, Any]:
     """Kullanıcı mesajını işler ve asistan yanıtını döner."""
     session = get_session(session_id)
+    _touch_session(session)
     session.messages.append(ChatMessage(role="user", content=user_text))
 
+    processed_text = expand_mentions_in_message(
+        user_text,
+        active_datastore=_active_datastore_item(session) if session.active_datastore_name else None,
+        active_layer=_active_layer_item(session),
+        datastore_items=session.last_datastore_items or [],
+        layer_items=session.last_portal_items or [],
+    )
+
     if session.pending_append:
-        llm_response = _handle_pending_append(session, user_text)
+        llm_response = _handle_pending_append(session, processed_text)
         session.messages.append(
             ChatMessage(role="assistant", content=json.dumps(llm_response, ensure_ascii=False))
         )
@@ -2689,29 +3783,44 @@ def send_message(session_id: str, user_text: str) -> dict[str, Any]:
                 )
                 return _format_response(session, llm_response)
 
-    direct_poi = _try_direct_geo_request(session, user_text)
-    if direct_poi:
-        if direct_poi.get("type") == "saved_command_run":
-            cmd_text = direct_poi["command"]["text"]
-            session.messages.pop()
-            return send_message(session_id, cmd_text)
-        if direct_poi.get("type") == "session_resumed":
-            session.messages.pop()
-            restored = get_session(direct_poi["session_id"])
-            restored.messages.append(
+    direct_portal = _try_direct_portal_list(session, processed_text)
+    if direct_portal:
+        session.messages.append(
+            ChatMessage(role="assistant", content=json.dumps(direct_portal, ensure_ascii=False))
+        )
+        return _format_response(session, direct_portal)
+
+    context_reply = _try_dialog_context_continuation(session, processed_text)
+    if context_reply:
+        session.messages.append(
+            ChatMessage(role="assistant", content=json.dumps(context_reply, ensure_ascii=False))
+        )
+        return _format_response(session, context_reply)
+
+    if not parse_layer_design_intent(processed_text):
+        direct_poi = _try_direct_geo_request(session, processed_text)
+        if direct_poi:
+            if direct_poi.get("type") == "saved_command_run":
+                cmd_text = direct_poi["command"]["text"]
+                session.messages.pop()
+                return send_message(session_id, cmd_text)
+            if direct_poi.get("type") == "session_resumed":
+                session.messages.pop()
+                restored = get_session(direct_poi["session_id"])
+                restored.messages.append(
+                    ChatMessage(role="assistant", content=json.dumps(direct_poi, ensure_ascii=False))
+                )
+                return _format_response(restored, direct_poi)
+            session.messages.append(
                 ChatMessage(role="assistant", content=json.dumps(direct_poi, ensure_ascii=False))
             )
-            return _format_response(restored, direct_poi)
-        session.messages.append(
-            ChatMessage(role="assistant", content=json.dumps(direct_poi, ensure_ascii=False))
-        )
-        return _format_response(session, direct_poi)
+            return _format_response(session, direct_poi)
 
-    llm_response = _call_llm(_session_to_api_messages(session))
+    llm_response = _call_llm(_session_to_api_messages(session), session=session)
     response_type = llm_response.get("type", "message")
 
     if response_type == "portal_search":
-        llm_response = _execute_portal_search(llm_response)
+        llm_response = _execute_portal_search(llm_response, session=session)
         response_type = llm_response.get("type", "message")
 
     if response_type == "portal_item_detail":
@@ -3032,6 +4141,8 @@ def answer_question(session_id: str, question_id: str, selected_ids: list[str]) 
                     params["field"] = intent["field"]
                 if intent.get("where"):
                     params["where"] = intent["where"]
+                if intent.get("where"):
+                    params["where"] = intent["where"]
                 if intent.get("mode"):
                     params["mode"] = intent["mode"]
             else:
@@ -3051,6 +4162,10 @@ def answer_question(session_id: str, question_id: str, selected_ids: list[str]) 
             llm_response = _run_layer_summary(selected_id, params)
         elif op == "field_breakdown":
             llm_response = _run_field_breakdown(selected_id, params)
+        elif op == "thematic_map":
+            llm_response = _run_thematic_map(selected_id, params, session)
+        elif op == "thematic_apply":
+            llm_response = _run_thematic_apply(selected_id, params, session)
         elif op == "export":
             llm_response = _run_layer_export(selected_id, params)
         elif op == "geometry_field":
@@ -3139,21 +4254,15 @@ def answer_question(session_id: str, question_id: str, selected_ids: list[str]) 
         )
         return _format_response(session, llm_response)
 
+    if not selected_ids:
+        llm_response = {"type": "message", "message": "Bir seçenek seçmelisiniz."}
+        session.messages.append(
+            ChatMessage(role="assistant", content=json.dumps(llm_response, ensure_ascii=False))
+        )
+        return _format_response(session, llm_response)
+
     labels = ", ".join(selected_ids)
-    session.messages.append(
-        ChatMessage(role="user", content=f"[Soru: {question_id}] Seçilen: {labels}")
-    )
-    llm_response = {
-        "type": "message",
-        "message": (
-            f"'{question_id}' sorusu işlenemedi. Lütfen isteğinizi doğrudan yazın "
-            "(ör. Hunat mahallesindeki marketleri getir)."
-        ),
-    }
-    session.messages.append(
-        ChatMessage(role="assistant", content=json.dumps(llm_response, ensure_ascii=False))
-    )
-    return _format_response(session, llm_response)
+    return send_message(session_id, f"[Soru: {question_id}] Seçilen: {labels}")
 
 
 def confirm_excel_coordinates(
@@ -3385,6 +4494,40 @@ def publish_session_schema(session_id: str, publish_mode: str) -> dict[str, Any]
     schema = session.schema
     has_excel = bool(session.excel_bytes and session.excel_filename)
 
+    if publish_mode == "registered_db":
+        if session.active_datastore_name:
+            from registered_publish_manager import update_registered_datastore
+
+            update_registered_datastore(session.active_datastore_name, enable_mode=True)
+        if has_excel:
+            gdf = excel_bytes_to_geodataframe(
+                session.excel_bytes,
+                schema,
+                session.excel_filename,
+                full_schema=session.excel_full_schema,
+            )
+        else:
+            gdf = None
+        publish_result = publish_from_registered_database(schema, gdf)
+        session.phase = SessionPhase.DONE
+        session.excel_bytes = None
+        session.excel_filename = None
+        session.excel_full_schema = None
+        return {
+            "success": True,
+            "service_url": publish_result.get("service_url"),
+            "publish_mode": "registered_db",
+            "database": publish_result.get("database"),
+            "datastore_path": publish_result.get("datastore_path"),
+            "phase": session.phase.value,
+            "imported_count": publish_result.get("inserted_count", 0),
+            "feature_count": publish_result.get("feature_count", 0),
+            "live_sync": publish_result.get("live_sync", False),
+            "publish_status": publish_result.get("publish_status"),
+            "message": publish_result.get("message"),
+            "item_id": publish_result.get("item_id"),
+        }
+
     if publish_mode == "postgis":
         db_info = test_connection()
         create_table_from_schema(schema)
@@ -3475,8 +4618,10 @@ def confirm_schema(
     if action == "approve":
         if not session.schema:
             raise ValueError("Onaylanacak şema bulunamadı.")
-        if publish_mode not in ("arcgis", "postgis", "append"):
-            raise ValueError("Geçersiz yayın modu. 'arcgis', 'postgis' veya 'append' olmalı.")
+        if publish_mode not in ("arcgis", "postgis", "registered_db", "append"):
+            raise ValueError(
+                "Geçersiz yayın modu. 'arcgis', 'postgis', 'registered_db' veya 'append' olmalı."
+            )
 
         if publish_mode == "append":
             session.pending_append = True
@@ -3513,8 +4658,12 @@ def get_confirmation_options() -> dict[str, Any]:
             "id": "publish_action",
             "text": "Yayınlama seçeneğini belirleyin",
             "options": [
-                {"id": "arcgis", "label": "Sadece ArcGIS'e yayınla"},
+                {"id": "arcgis", "label": "Sadece ArcGIS'e yayınla (hosted kopya)"},
                 {"id": "postgis", "label": "PostGIS tablosu oluştur + ArcGIS'e yayınla"},
+                {
+                    "id": "registered_db",
+                    "label": "Kayıtlı DB — PostGIS'e yaz, web'de canlı görünsün",
+                },
                 {"id": "append", "label": "Mevcut katmana ekle"},
                 {"id": "revise", "label": "Şemayı düzelt"},
                 {"id": "cancel", "label": "İptal et"},
@@ -3535,4 +4684,8 @@ def _format_response(session: ChatSession, llm_response: dict[str, Any]) -> dict
         result["confirmation"] = get_confirmation_options()
         result["publish_summary"] = build_publish_summary(session)
 
+    if session.last_portal_items or session.last_datastore_items or session.active_datastore_name:
+        result["dialog_context"] = session_dialog_context_payload(session)
+
+    _autosave_session(session)
     return result

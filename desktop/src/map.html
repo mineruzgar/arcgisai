@@ -3,10 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://*.tile.openstreetmap.org; style-src 'self' 'unsafe-inline' https://unpkg.com https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self' https://unpkg.com 'unsafe-eval'; img-src 'self' data: https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com https://unpkg.com" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' http: https: ws: wss:; style-src 'self' 'unsafe-inline' https://unpkg.com https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self' https://unpkg.com 'unsafe-eval'; img-src 'self' data: https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com https://unpkg.com" />
   <title>Harita Önizleme</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;600&family=Share+Tech+Mono&display=swap" rel="stylesheet" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css" />
@@ -14,14 +15,32 @@
   <link rel="stylesheet" href="map.css" />
 </head>
 <body>
-  <header class="map-header hud-bar">
+  <header class="map-header">
     <div>
-      <h1 id="mapTitle">HARİTA ÖNİZLEME</h1>
+      <h1 id="mapTitle">Harita Önizleme</h1>
       <p id="mapSubtitle">Canlı görselleştirme — yayın yapılmadı</p>
     </div>
-    <div class="map-legend" id="mapLegend"></div>
+    <div class="map-legend" id="mapLegend" aria-label="Katman açıklaması"></div>
   </header>
-  <div id="map"></div>
+  <div class="map-body">
+    <div id="map" role="application" aria-label="Harita görünümü"></div>
+    <aside class="map-layer-panel" id="mapLayerPanel" aria-label="Katman kontrolü" hidden>
+      <div class="map-layer-panel-header">
+        <strong>Katmanlar</strong>
+      </div>
+      <div class="map-reference-controls" id="mapReferenceControls">
+        <label class="map-layer-toggle map-reference-toggle">
+          <input type="checkbox" id="mahalleRefToggle" />
+          <span class="map-layer-swatch map-layer-swatch-ref"></span>
+          <span class="map-layer-name">Melikgazi mahalleleri</span>
+        </label>
+        <select id="mahalleFocusSelect" class="map-mahalle-select" hidden aria-label="Mahalle vurgula">
+          <option value="">Mahalle vurgula…</option>
+        </select>
+      </div>
+      <ul class="map-layer-list" id="mapLayerList"></ul>
+    </aside>
+  </div>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
   <script src="https://unpkg.com/leaflet-measure@3.1.0/dist/leaflet-measure.js"></script>

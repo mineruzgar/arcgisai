@@ -1,7 +1,11 @@
 import json
 from pathlib import Path
 
-from mahalle_manager import get_local_mahalle_feature, resolve_mahalle_name
+from mahalle_manager import (
+    build_all_mahalle_reference_layer,
+    get_local_mahalle_feature,
+    resolve_mahalle_name,
+)
 from poi_manager import MELIKGZI_MAHALLELER
 
 
@@ -21,3 +25,11 @@ def test_kazimkarabekir_feature_loads():
     feature = get_local_mahalle_feature("Kazımkarabekir")
     assert feature is not None
     assert feature["geometry"]["type"] in {"Polygon", "MultiPolygon"}
+
+
+def test_all_mahalle_reference_layer():
+    layer = build_all_mahalle_reference_layer()
+    assert layer["id"] == "melikgazi_mahalleler"
+    assert layer["style"] == "reference"
+    features = layer["geojson"]["features"]
+    assert len(features) == len(MELIKGZI_MAHALLELER)

@@ -24,6 +24,18 @@ DEFAULT_COMMANDS: list[dict[str, str]] = [
         "category": "mahalle",
     },
     {
+        "id": "erciyesevler_sinir",
+        "label": "Erciyesevler mahalle sınırı",
+        "text": "Erciyesevler mahallesi sınırını haritada göster",
+        "category": "mahalle",
+    },
+    {
+        "id": "kazimkarabekir_sinir",
+        "label": "Kazımkarabekir mahalle sınırı",
+        "text": "Kazımkarabekir mahallesi sınırını haritada göster",
+        "category": "mahalle",
+    },
+    {
         "id": "yollar_30m",
         "label": "30m+ yollar",
         "text": "hunat_yollari katmanında 30 metreden uzun yolları önizle",
@@ -38,7 +50,7 @@ DEFAULT_COMMANDS: list[dict[str, str]] = [
     {
         "id": "portal_katmanlar",
         "label": "Katmanlarım",
-        "text": "Yayınladığım katmanları listele",
+        "text": "portaldaki katmanları getir",
         "category": "portal",
     },
 ]
