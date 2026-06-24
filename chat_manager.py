@@ -134,7 +134,7 @@ from gis_ops_manager import (
     parse_portal_list_intent,
     run_data_quality_check,
 )
-from llm_manager import SchemaValidationError, _validate_schema
+from llm_manager import VALID_GEOMETRY_TYPES, SchemaValidationError, _validate_schema
 
 CHAT_SYSTEM_PROMPT = """Sen deneyimli bir GIS UZMANI ve GIS OPERATÖRÜ asistanısın.
 ArcGIS Enterprise portalında uzman gibi analiz yapar, operatör gibi günlük işleri yürütürsün.
@@ -2737,6 +2737,45 @@ def _store_poi_results(session: ChatSession, result: dict[str, Any]) -> None:
     cache = result.pop("_pois_cache", None)
     if cache:
         session.last_poi_results = cache
+
+
+def _normalize_choice_key(value: str) -> str:
+    return (
+        value.strip()
+        .lower()
+        .replace("ı", "i")
+        .replace("ğ", "g")
+        .replace("ü", "u")
+        .replace("ö", "o")
+        .replace("ş", "s")
+        .replace("ç", "c")
+        .replace("-", "_")
+        .replace(" ", "_")
+    )
+
+
+_GEOMETRY_TYPE_CHOICES: dict[str, str] = {
+    "point": "esriGeometryPoint",
+    "nokta": "esriGeometryPoint",
+    "esrigeometrypoint": "esriGeometryPoint",
+    "polyline": "esriGeometryPolyline",
+    "line": "esriGeometryPolyline",
+    "cizgi": "esriGeometryPolyline",
+    "linestring": "esriGeometryPolyline",
+    "esrigeometrypolyline": "esriGeometryPolyline",
+    "polygon": "esriGeometryPolygon",
+    "poligon": "esriGeometryPolygon",
+    "alan": "esriGeometryPolygon",
+    "esrigeometrypolygon": "esriGeometryPolygon",
+}
+
+
+def _resolve_geometry_type_choice(selected: str) -> Optional[str]:
+    """Çoktan seçmeli geometri cevabını Esri geometry_type değerine çevirir."""
+    raw = selected.strip()
+    if raw in VALID_GEOMETRY_TYPES:
+        return raw
+    return _GEOMETRY_TYPE_CHOICES.get(_normalize_choice_key(raw))
 
 
 def _resolve_poi_category_choice(selected: str) -> Optional[str]:
