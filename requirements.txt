@@ -9,7 +9,7 @@ openai>=1.0.0
 python-dotenv>=1.0.0
 
 # arcgis minimal runtime (Jupyter/Notebook hariç)
-requests>=2.30.0,<2.32.0
+requests>=2.32.3,<3
 requests-ntlm
 requests-oauthlib
 requests_toolbelt
@@ -26,8 +26,8 @@ pyshp>=2
 urllib3>=2.1.0,<3
 pillow
 pydantic>=2.0
-pandas>=2.0.0,<2.2.0
-numpy>=1.21.6,<2
+pandas>=2.0.0
+numpy>=2.0.0
 openpyxl>=3.1.0
 xlrd>=2.0.1
 
@@ -41,3 +41,7 @@ SpeechRecognition>=3.10.0
 pydub>=0.25.1
 fpdf2>=2.7.0
 pytest>=7.0.0
+
+# ArcGIS Python API (gis_manager)
+arcgis>=2.3.0
+setuptools>=65.0.0

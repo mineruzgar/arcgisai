@@ -1,0 +1,15 @@
+{
+  "name": "arcgisai",
+  "private": true,
+  "description": "ArcGIS AI — kök geliştirme komutları (make alternatifi)",
+  "scripts": {
+    "dev": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dev.ps1",
+    "install:all": "python -m venv .venv && .venv\\Scripts\\pip install -r requirements.txt && npm install --prefix desktop",
+    "api": ".venv\\Scripts\\python.exe -m api_server",
+    "desktop": "npm run dev --prefix desktop",
+    "postgis": "docker compose up -d",
+    "stop": "powershell -NoProfile -Command \"Get-NetTCPConnection -LocalPort 8765 -EA SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -EA SilentlyContinue }\"",
+    "health": "powershell -NoProfile -Command \"(Invoke-WebRequest -Uri http://127.0.0.1:8765/api/health -UseBasicParsing).Content\"",
+    "test": ".venv\\Scripts\\python.exe -m pytest tests/ -q"
+  }
+}

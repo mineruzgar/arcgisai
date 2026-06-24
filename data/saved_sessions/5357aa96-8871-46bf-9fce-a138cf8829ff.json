@@ -1,0 +1,173 @@
+{
+  "id": "5357aa96-8871-46bf-9fce-a138cf8829ff",
+  "title": "Katman: kapali_alanlar",
+  "saved_at": "2026-06-24T06:24:33.571933+00:00",
+  "phase": "chatting",
+  "messages": [
+    {
+      "role": "user",
+      "content": "selam nasılsın"
+    },
+    {
+      "role": "assistant",
+      "content": "{\"type\": \"message\", \"message\": \"Merhaba! Ben de iyiyim, teşekkür ederim. Size nasıl yardımcı olabilirim? ArcGIS Enterprise portalınızda katman tasarlamak, veri sorgulamak veya analiz yapmak için buradayım.\"}"
+    },
+    {
+      "role": "user",
+      "content": "l:8"
+    },
+    {
+      "role": "assistant",
+      "content": "{\"type\": \"layer_selected\", \"message\": \"Aktif katman: kapali_alanlar\", \"layer\": {\"id\": \"ede712f53c294067ba01e1012834844b\", \"title\": \"kapali_alanlar\", \"type\": \"Feature Service\", \"owner\": \"samimarufoglu\", \"created\": \"2026-06-08 00:36\", \"modified\": \"2026-06-08 00:36\", \"tags\": [], \"url\": \"https://cbsportal.shkbilisim.com/portal/home/item.html?id=ede712f53c294067ba01e1012834844b\", \"index\": 8, \"label\": \"8. kapali_alanlar\"}, \"picker\": {\"kind\": \"layer\", \"prefix\": \"l:\", \"selection\": \"8\"}, \"context_hint\": \"Devam için sıra numarası veya ad yazın (ör. «3. katmanı seç», «hunat_binalari detay», «ikinci katmanı göster»).\", \"dialog_context\": {\"last_context_type\": \"portal_layers\", \"portal_count\": 9, \"datastore_count\": 0, \"active_datastore_name\": null, \"active_datastore_display_name\": null, \"active_layer_title\": \"kapali_alanlar\", \"active_layer_id\": \"ede712f53c294067ba01e1012834844b\", \"active_layer\": {\"id\": \"ede712f53c294067ba01e1012834844b\", \"title\": \"kapali_alanlar\", \"type\": \"Feature Service\", \"owner\": \"samimarufoglu\", \"created\": \"2026-06-08 00:36\", \"modified\": \"2026-06-08 00:36\", \"tags\": [], \"url\": \"https://cbsportal.shkbilisim.com/portal/home/item.html?id=ede712f53c294067ba01e1012834844b\", \"index\": 8, \"label\": \"8. kapali_alanlar\"}, \"active_datastore\": null}}"
+    },
+    {
+      "role": "user",
+      "content": "@kapali_alanlar ı haritada göster"
+    },
+    {
+      "role": "user",
+      "content": "@kapali_alanlar bana içindeki verileri göster"
+    },
+    {
+      "role": "assistant",
+      "content": "{\"type\": \"message\", \"message\": \"Sorgu çalıştırılamadı: HTTPConnectionPool(host='cbsportal.shkbilisim.com', port=80): Max retries exceeded with url: /server/rest/services/Hosted/kapali_alanlar/FeatureServer/0/query?where=1%3D1&outFields=%2A&returnGeometry=true&returnCountOnly=true&returnIdsOnly=false&returnDistinctValues=false&returnExtentOnly=false&returnZ=false&returnM=false&returnCentroid=false&returnAllRecords=false&returnTrueCurves=false&f=json (Caused by ResponseError('too many 500 error responses'))\", \"dialog_context\": {\"last_context_type\": \"portal_layers\", \"portal_count\": 9, \"datastore_count\": 0, \"active_datastore_name\": null, \"active_datastore_display_name\": null, \"active_layer_title\": \"kapali_alanlar\", \"active_layer_id\": \"ede712f53c294067ba01e1012834844b\", \"active_layer\": {\"id\": \"ede712f53c294067ba01e1012834844b\", \"title\": \"kapali_alanlar\", \"type\": \"Feature Service\", \"owner\": \"samimarufoglu\", \"created\": \"2026-06-08 00:36\", \"modified\": \"2026-06-08 00:36\", \"tags\": [], \"url\": \"https://cbsportal.shkbilisim.com/portal/home/item.html?id=ede712f53c294067ba01e1012834844b\", \"index\": 8, \"label\": \"8. kapali_alanlar\"}, \"active_datastore\": null}}"
+    }
+  ],
+  "schema": null,
+  "publish_mode": null,
+  "excel_filename": null,
+  "excel_b64": null,
+  "excel_full_schema": null,
+  "last_excel_preview": null,
+  "last_layer_item_id": "ede712f53c294067ba01e1012834844b",
+  "last_layer_item_title": "kapali_alanlar",
+  "last_portal_items": [
+    {
+      "id": "4a7be5632d6c44ffb396bae146b1372e",
+      "title": "hunat_binalari_osm",
+      "type": "Feature Service",
+      "owner": "samimarufoglu",
+      "created": "2026-06-09 22:40",
+      "modified": "2026-06-09 22:40",
+      "tags": [
+        "Shapefile"
+      ],
+      "url": "https://cbsportal.shkbilisim.com/portal/home/item.html?id=4a7be5632d6c44ffb396bae146b1372e",
+      "index": 1,
+      "label": "1. hunat_binalari_osm"
+    },
+    {
+      "id": "392032788d2443278077ef9d4b205799",
+      "title": "hunat_binalari",
+      "type": "Feature Service",
+      "owner": "samimarufoglu",
+      "created": "2026-06-09 22:27",
+      "modified": "2026-06-09 22:27",
+      "tags": [
+        "Shapefile"
+      ],
+      "url": "https://cbsportal.shkbilisim.com/portal/home/item.html?id=392032788d2443278077ef9d4b205799",
+      "index": 2,
+      "label": "2. hunat_binalari"
+    },
+    {
+      "id": "a536abd8bd5d4110b416f13618b5bcb0",
+      "title": "melikgazi_genel_aydinlatma",
+      "type": "Feature Service",
+      "owner": "samimarufoglu",
+      "created": "2026-06-09 15:43",
+      "modified": "2026-06-09 15:44",
+      "tags": [
+        "Shapefile"
+      ],
+      "url": "https://cbsportal.shkbilisim.com/portal/home/item.html?id=a536abd8bd5d4110b416f13618b5bcb0",
+      "index": 3,
+      "label": "3. melikgazi_genel_aydinlatma"
+    },
+    {
+      "id": "9bd3a0e7903646ff82b6be70bcbf277a",
+      "title": "nokta_katmani",
+      "type": "Feature Service",
+      "owner": "samimarufoglu",
+      "created": "2026-06-09 14:56",
+      "modified": "2026-06-09 14:56",
+      "tags": [],
+      "url": "https://cbsportal.shkbilisim.com/portal/home/item.html?id=9bd3a0e7903646ff82b6be70bcbf277a",
+      "index": 4,
+      "label": "4. nokta_katmani"
+    },
+    {
+      "id": "97d21fc6c9ba49019d94a9f83ced6b31",
+      "title": "yapilar",
+      "type": "Feature Service",
+      "owner": "samimarufoglu",
+      "created": "2026-06-09 09:26",
+      "modified": "2026-06-09 09:27",
+      "tags": [
+        "Shapefile"
+      ],
+      "url": "https://cbsportal.shkbilisim.com/portal/home/item.html?id=97d21fc6c9ba49019d94a9f83ced6b31",
+      "index": 5,
+      "label": "5. yapilar"
+    },
+    {
+      "id": "4aacd1e300364f2eb3529bd47378ef84",
+      "title": "yapilar",
+      "type": "Feature Service",
+      "owner": "samimarufoglu",
+      "created": "2026-06-09 08:55",
+      "modified": "2026-06-09 08:55",
+      "tags": [],
+      "url": "https://cbsportal.shkbilisim.com/portal/home/item.html?id=4aacd1e300364f2eb3529bd47378ef84",
+      "index": 6,
+      "label": "6. yapilar"
+    },
+    {
+      "id": "aaf492024c204731826781415c8563c0",
+      "title": "hunat_yollari",
+      "type": "Feature Service",
+      "owner": "samimarufoglu",
+      "created": "2026-06-08 22:37",
+      "modified": "2026-06-08 22:38",
+      "tags": [
+        "Shapefile"
+      ],
+      "url": "https://cbsportal.shkbilisim.com/portal/home/item.html?id=aaf492024c204731826781415c8563c0",
+      "index": 7,
+      "label": "7. hunat_yollari"
+    },
+    {
+      "id": "ede712f53c294067ba01e1012834844b",
+      "title": "kapali_alanlar",
+      "type": "Feature Service",
+      "owner": "samimarufoglu",
+      "created": "2026-06-08 00:36",
+      "modified": "2026-06-08 00:36",
+      "tags": [],
+      "url": "https://cbsportal.shkbilisim.com/portal/home/item.html?id=ede712f53c294067ba01e1012834844b",
+      "index": 8,
+      "label": "8. kapali_alanlar"
+    },
+    {
+      "id": "57bb03a72a874d449e626c0d54c71fc8",
+      "title": "test_nokta_katmani",
+      "type": "Feature Service",
+      "owner": "samimarufoglu",
+      "created": "2026-06-08 00:28",
+      "modified": "2026-06-08 00:28",
+      "tags": [],
+      "url": "https://cbsportal.shkbilisim.com/portal/home/item.html?id=57bb03a72a874d449e626c0d54c71fc8",
+      "index": 9,
+      "label": "9. test_nokta_katmani"
+    }
+  ],
+  "last_datastore_items": [],
+  "last_context_type": "portal_layers",
+  "active_datastore_name": null,
+  "append_target_item_id": null,
+  "pending_append": false,
+  "append_layer_index": 0,
+  "import_lat_column": null,
+  "import_lon_column": null,
+  "import_source_epsg": null
+}
