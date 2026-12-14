@@ -1,4 +1,15 @@
-from excel_manager import detect_coordinate_columns, detect_mahalle_column, suggest_field_mapping
+from excel_manager import (
+    ARCHIVE_EXTENSIONS,
+    detect_coordinate_columns,
+    detect_mahalle_column,
+    is_geospatial_filename,
+    suggest_field_mapping,
+)
+
+
+def test_is_geospatial_filename_accepts_rar():
+    assert is_geospatial_filename("katman.rar")
+    assert ".rar" in ARCHIVE_EXTENSIONS
 
 
 def test_detect_coordinate_columns_lat_lon():

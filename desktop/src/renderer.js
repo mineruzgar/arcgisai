@@ -1,3 +1,8 @@
+const DATA_FILE_ACCEPT =
+  ".xlsx,.xlsm,.xls,.csv,.txt,.geojson,.json,.zip,.rar,.shp,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,application/geo+json,application/zip,application/x-rar-compressed,application/vnd.rar";
+const SHAPEFILE_FILE_ACCEPT =
+  ".zip,.rar,.shp,application/zip,application/x-rar-compressed,application/vnd.rar";
+
 let API_BASE = window.arcgisAI?.apiBaseUrl || "http://127.0.0.1:8765";
 window.__ARCGIS_API_BASE__ = API_BASE;
 
@@ -269,6 +274,53 @@ async function uploadExcelFile(file, coordColumns = null) {
     method: "POST",
     body: form,
   });
+}
+
+function resetFileInputAccept() {
+  if (!excelFileInput) return;
+  excelFileInput.accept = DATA_FILE_ACCEPT;
+  delete excelFileInput.dataset.uploadKind;
+}
+
+function openDataFileUpload({ accept = DATA_FILE_ACCEPT, kind = "data" } = {}) {
+  if (!excelFileInput || isLoading) return;
+  excelFileInput.accept = accept;
+  excelFileInput.dataset.uploadKind = kind;
+  excelFileInput.click();
+}
+
+function openShapefileUpload() {
+  openDataFileUpload({ accept: SHAPEFILE_FILE_ACCEPT, kind: "shapefile" });
+}
+
+function runSavedCommand(cmd) {
+  if (!cmd) return;
+  if (cmd.action === "shapefile_upload") {
+    openShapefileUpload();
+    return;
+  }
+  sendMessage(cmd.text);
+}
+
+async function handleUploadedDataFile(file) {
+  if (!file || isLoading) return;
+
+  setLoading(true);
+  const kindLabel = excelFileInput?.dataset.uploadKind === "shapefile" ? "Shapefile" : "Veri";
+  addMessage("user", `${kindLabel} yüklendi: ${file.name}`);
+  maybeUpdateChatTitleFromUser(file.name);
+
+  try {
+    const data = await uploadExcelFile(file);
+    await handleAssistantResponseAsync(data);
+  } catch (err) {
+    addSystemMessage(`Dosya hatası: ${err.message}`, "error");
+    sound.playError().catch(() => {});
+    telemetry.recordError(err.message);
+  } finally {
+    resetFileInputAccept();
+    setLoading(false);
+  }
 }
 
 async function confirmCoordinateMapping() {
@@ -2237,7 +2289,11 @@ function renderSavedCommandsList(container, data) {
     btn.className = "btn btn-secondary btn-sm saved-cmd-btn";
     btn.textContent = cmd.label;
     btn.title = cmd.text;
-    btn.addEventListener("click", () => sendMessage(cmd.text));
+    if (cmd.action === "shapefile_upload") {
+      btn.classList.add("saved-cmd-btn-shapefile");
+      btn.title = "Shapefile seç (.zip/.rar) — koordinatlar dosyadan okunur";
+    }
+    btn.addEventListener("click", () => runSavedCommand(cmd));
     li.appendChild(btn);
     list.appendChild(li);
   });
@@ -3597,6 +3653,25 @@ async function handleAssistantResponseAsync(data, options = {}) {
     renderSavedCommandsList(bubble, data);
   }
 
+  if (data.type === "file_upload_requested") {
+    const hint = document.createElement("div");
+    hint.className = "query-meta";
+    hint.textContent = data.message || "Dosya seçin.";
+    bubble.appendChild(hint);
+    const uploadBtn = document.createElement("button");
+    uploadBtn.type = "button";
+    uploadBtn.className = "btn btn-secondary btn-sm";
+    uploadBtn.textContent = data.import_kind === "shapefile" ? "Shapefile seç" : "Dosya seç";
+    uploadBtn.addEventListener("click", () => {
+      if (data.import_kind === "shapefile") {
+        openShapefileUpload();
+        return;
+      }
+      openDataFileUpload({ accept: data.accept || DATA_FILE_ACCEPT });
+    });
+    bubble.appendChild(uploadBtn);
+  }
+
   if (data.type === "saved_sessions_list" && data.saved_sessions) {
     renderSavedSessionsList(bubble, data);
   }
@@ -4168,6 +4243,13 @@ function initCommandPalette() {
 
   const presets = [
     {
+      id: "shapefile-import",
+      label: "Shapefile ekle",
+      hint: "İçe aktarma",
+      keywords: "shapefile shp zip katman koordinat",
+      run: () => openShapefileUpload(),
+    },
+    {
       id: "saved-cmds-list",
       label: "Kayıtlı komutları göster",
       hint: "Kısayol",
@@ -4316,8 +4398,8 @@ function initCommandPalette() {
           id: `saved-${cmd.id}`,
           label: cmd.label,
           hint: "Kayıtlı komut",
-          keywords: `${cmd.text} ${cmd.category}`,
-          run: () => sendMessage(cmd.text),
+          keywords: `${cmd.text} ${cmd.category} ${cmd.action || ""}`,
+          run: () => runSavedCommand(cmd),
         });
       });
     })
@@ -4424,28 +4506,13 @@ document.querySelectorAll(".starter-chip").forEach((btn) => {
 
 if (excelUploadBtn && excelFileInput) {
   excelUploadBtn.addEventListener("click", () => {
-    if (!isLoading) excelFileInput.click();
+    if (!isLoading) openDataFileUpload();
   });
 
   excelFileInput.addEventListener("change", async () => {
     const file = excelFileInput.files?.[0];
     excelFileInput.value = "";
-    if (!file || isLoading) return;
-
-    setLoading(true);
-    addMessage("user", `Veri yüklendi: ${file.name}`);
-    maybeUpdateChatTitleFromUser(file.name);
-
-    try {
-      const data = await uploadExcelFile(file);
-      await handleAssistantResponseAsync(data);
-    } catch (err) {
-      addSystemMessage(`Excel hatası: ${err.message}`, "error");
-      sound.playError().catch(() => {});
-      telemetry.recordError(err.message);
-    } finally {
-      setLoading(false);
-    }
+    await handleUploadedDataFile(file);
   });
 }
 

@@ -10,7 +10,16 @@ from typing import Any, Optional
 DATA_DIR = Path(__file__).resolve().parent / "data"
 SAVED_COMMANDS_FILE = DATA_DIR / "saved_commands.json"
 
+SHAPEFILE_UPLOAD_ACTION = "shapefile_upload"
+
 DEFAULT_COMMANDS: list[dict[str, str]] = [
+    {
+        "id": "shapefile_ekle",
+        "label": "Shapefile ekle",
+        "text": "shapefile ekle",
+        "category": "import",
+        "action": SHAPEFILE_UPLOAD_ACTION,
+    },
     {
         "id": "hunat_eczane",
         "label": "Hunat eczaneleri",
@@ -78,20 +87,21 @@ def list_saved_commands() -> list[dict[str, str]]:
         if not text or text in seen:
             continue
         seen.add(text)
-        merged.append(
-            {
-                "id": str(item.get("id") or f"cmd_{len(merged)}"),
-                "label": str(item.get("label") or text[:48]),
-                "text": text,
-                "category": str(item.get("category") or "genel"),
-            }
-        )
+        entry: dict[str, str] = {
+            "id": str(item.get("id") or f"cmd_{len(merged)}"),
+            "label": str(item.get("label") or text[:48]),
+            "text": text,
+            "category": str(item.get("category") or "genel"),
+        }
+        action = item.get("action")
+        if action:
+            entry["action"] = str(action)
+        merged.append(entry)
     return merged
 
 
-def parse_saved_commands_intent(text: str) -> Optional[dict[str, Any]]:
-    """Kayıtlı komut listesi veya çalıştırma niyeti."""
-    norm = (
+def _normalize_command_text(text: str) -> str:
+    return (
         text.lower()
         .replace("ı", "i")
         .replace("ğ", "g")
@@ -100,6 +110,47 @@ def parse_saved_commands_intent(text: str) -> Optional[dict[str, Any]]:
         .replace("ş", "s")
         .replace("ç", "c")
     )
+
+
+def parse_shapefile_import_intent(text: str) -> bool:
+    """Shapefile içe aktarma niyetini algılar."""
+    norm = _normalize_command_text(text.strip())
+    if not norm:
+        return False
+    if any(
+        phrase in norm
+        for phrase in (
+            "shapefile ekle",
+            "shapefile yukle",
+            "shapefile ice aktar",
+            "shape file ekle",
+            "shp ekle",
+            "shp yukle",
+            "shp ice aktar",
+            "shape dosyasi",
+            "shape dosyasini",
+        )
+    ):
+        return True
+    return bool(re.search(r"\b(shp|shapefile)\b.*\b(ekle|yukle|ice aktar|aktar)\b", norm))
+
+
+def build_shapefile_upload_response() -> dict[str, Any]:
+    """Masaüstü istemcinin dosya seçicisini açması için yanıt."""
+    return {
+        "type": "file_upload_requested",
+        "import_kind": "shapefile",
+        "accept": ".zip,.rar,.shp,application/zip,application/x-rar-compressed,application/vnd.rar",
+        "message": (
+            "Shapefile seçin (.shp, .dbf ve .shx dosyalarını ZIP veya RAR olarak paketleyin). "
+            "Koordinatlar dosyadan okunur; Excel/CSV sütun eşleştirmesi gerekmez."
+        ),
+    }
+
+
+def parse_saved_commands_intent(text: str) -> Optional[dict[str, Any]]:
+    """Kayıtlı komut listesi veya çalıştırma niyeti."""
+    norm = _normalize_command_text(text)
     if any(
         phrase in norm
         for phrase in (

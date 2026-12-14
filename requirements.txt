@@ -41,6 +41,7 @@ SpeechRecognition>=3.10.0
 pydub>=0.25.1
 fpdf2>=2.7.0
 pytest>=7.0.0
+rarfile>=4.0
 
 # ArcGIS Python API (gis_manager)
 arcgis>=2.3.0

@@ -2,6 +2,7 @@
 
 import io
 import re
+import shutil
 import tempfile
 import zipfile
 from pathlib import Path
@@ -237,7 +238,8 @@ def detect_coordinate_columns(columns: list[str]) -> tuple[Optional[str], Option
     return lat_col, lon_col
 
 
-GEOSPATIAL_EXTENSIONS = (".geojson", ".json", ".zip", ".shp")
+GEOSPATIAL_EXTENSIONS = (".geojson", ".json", ".zip", ".rar", ".shp")
+ARCHIVE_EXTENSIONS = (".zip", ".rar")
 
 
 def is_geospatial_filename(filename: str) -> bool:
@@ -247,7 +249,7 @@ def is_geospatial_filename(filename: str) -> bool:
 
 def _service_name_from_filename(filename: str) -> str:
     base = re.sub(
-        r"\.(xlsx|xlsm|xls|csv|txt|geojson|json|zip|shp)$",
+        r"\.(xlsx|xlsm|xls|csv|txt|geojson|json|zip|rar|shp)$",
         "",
         filename or "veri_katmani",
         flags=re.IGNORECASE,
@@ -255,8 +257,57 @@ def _service_name_from_filename(filename: str) -> str:
     return sanitize_service_name(base)
 
 
+def _ensure_unrar_tool() -> None:
+    """RAR açmak için UnRAR aracını yapılandırır."""
+    import rarfile
+
+    if getattr(rarfile, "UNRAR_TOOL", None) and Path(rarfile.UNRAR_TOOL).is_file():
+        return
+
+    for candidate in (
+        shutil.which("unrar"),
+        shutil.which("UnRAR"),
+        r"C:\Program Files\WinRAR\UnRAR.exe",
+        r"C:\Program Files (x86)\WinRAR\UnRAR.exe",
+    ):
+        if candidate and Path(candidate).is_file():
+            rarfile.UNRAR_TOOL = candidate
+            return
+
+
+def _read_shapefile_from_archive(data: bytes, filename: str, tmp: str) -> gpd.GeoDataFrame:
+    """ZIP veya RAR arşivinden shapefile okur."""
+    name = (filename or "").lower()
+    archive_path = Path(tmp) / Path(filename or "upload.zip").name
+    archive_path.write_bytes(data)
+
+    if name.endswith(".zip"):
+        with zipfile.ZipFile(archive_path) as archive:
+            archive.extractall(tmp)
+    elif name.endswith(".rar"):
+        import rarfile
+
+        _ensure_unrar_tool()
+        try:
+            with rarfile.RarFile(archive_path) as archive:
+                archive.extractall(tmp)
+        except rarfile.RarCannotExec as exc:
+            raise ExcelImportError(
+                "RAR dosyası açılamadı. WinRAR/UnRAR kurulu olmalı veya dosyayı ZIP olarak yükleyin."
+            ) from exc
+        except rarfile.BadRarFile as exc:
+            raise ExcelImportError(f"Geçersiz RAR dosyası: {exc}") from exc
+    else:
+        raise ExcelImportError("Desteklenmeyen arşiv formatı.")
+
+    shp_files = list(Path(tmp).rglob("*.shp"))
+    if not shp_files:
+        raise ExcelImportError("Arşiv içinde .shp dosyası bulunamadı.")
+    return gpd.read_file(shp_files[0])
+
+
 def read_geospatial_bytes(data: bytes, filename: str) -> gpd.GeoDataFrame:
-    """GeoJSON veya ZIP içindeki Shapefile baytlarını GeoDataFrame olarak okur."""
+    """GeoJSON veya ZIP/RAR içindeki Shapefile baytlarını GeoDataFrame olarak okur."""
     if not data:
         raise ExcelImportError("Coğrafi dosya boş.")
 
@@ -264,19 +315,12 @@ def read_geospatial_bytes(data: bytes, filename: str) -> gpd.GeoDataFrame:
     try:
         if name.endswith((".geojson", ".json")):
             gdf = gpd.read_file(io.BytesIO(data))
-        elif name.endswith(".zip"):
+        elif name.endswith(ARCHIVE_EXTENSIONS):
             with tempfile.TemporaryDirectory() as tmp:
-                zpath = Path(tmp) / "upload.zip"
-                zpath.write_bytes(data)
-                with zipfile.ZipFile(zpath) as archive:
-                    archive.extractall(tmp)
-                shp_files = list(Path(tmp).rglob("*.shp"))
-                if not shp_files:
-                    raise ExcelImportError("ZIP içinde .shp dosyası bulunamadı.")
-                gdf = gpd.read_file(shp_files[0])
+                gdf = _read_shapefile_from_archive(data, filename, tmp)
         elif name.endswith(".shp"):
             raise ExcelImportError(
-                "Tek .shp dosyası desteklenmiyor. .shp, .dbf ve .shx dosyalarını ZIP olarak yükleyin."
+                "Tek .shp dosyası desteklenmiyor. .shp, .dbf ve .shx dosyalarını ZIP veya RAR olarak yükleyin."
             )
         else:
             raise ExcelImportError("Desteklenmeyen coğrafi dosya uzantısı.")

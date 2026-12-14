@@ -11,7 +11,14 @@ from typing import Any, Optional
 from openai import OpenAI
 
 from config import get_arcgis_config, get_deepseek_config, get_poi_config, get_registered_publish_config
-from commands_manager import find_saved_command, list_saved_commands, parse_saved_commands_intent
+from commands_manager import (
+    SHAPEFILE_UPLOAD_ACTION,
+    build_shapefile_upload_response,
+    find_saved_command,
+    list_saved_commands,
+    parse_saved_commands_intent,
+    parse_shapefile_import_intent,
+)
 from filter_manager import preview_min_length_filter, publish_min_length_filter
 from spatial_manager import SpatialError, execute_spatial_analysis, execute_spatial_map, list_spatial_capabilities
 from db_manager import (
@@ -2362,6 +2369,9 @@ def _try_direct_session_store(session: ChatSession, user_text: str) -> Optional[
 
 
 def _try_direct_saved_commands(user_text: str) -> Optional[dict[str, Any]]:
+    if parse_shapefile_import_intent(user_text):
+        return build_shapefile_upload_response()
+
     intent = parse_saved_commands_intent(user_text)
     if not intent:
         return None
@@ -2379,6 +2389,8 @@ def _try_direct_saved_commands(user_text: str) -> Optional[dict[str, Any]]:
     cmd = find_saved_command(intent.get("query", ""))
     if not cmd:
         return {"type": "message", "message": "Eşleşen kayıtlı komut bulunamadı."}
+    if cmd.get("action") == SHAPEFILE_UPLOAD_ACTION:
+        return build_shapefile_upload_response()
     return {"type": "saved_command_run", "command": cmd}
 
 
@@ -3840,7 +3852,16 @@ def send_message(session_id: str, user_text: str) -> dict[str, Any]:
         direct_poi = _try_direct_geo_request(session, processed_text)
         if direct_poi:
             if direct_poi.get("type") == "saved_command_run":
-                cmd_text = direct_poi["command"]["text"]
+                cmd = direct_poi["command"]
+                if cmd.get("action") == SHAPEFILE_UPLOAD_ACTION:
+                    session.messages.append(
+                        ChatMessage(
+                            role="assistant",
+                            content=json.dumps(build_shapefile_upload_response(), ensure_ascii=False),
+                        )
+                    )
+                    return _format_response(session, build_shapefile_upload_response())
+                cmd_text = cmd["text"]
                 session.messages.pop()
                 return send_message(session_id, cmd_text)
             if direct_poi.get("type") == "session_resumed":
